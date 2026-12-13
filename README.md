@@ -445,8 +445,8 @@ Verdicts are based on the lowest free memory while the model ran (or the estimat
 |---|---|
 | ✅ safe | At least 2 GB stays free |
 | ⚠️ tight | 1–2 GB stays free, or the system started swapping a little |
-| ❌ risky | Under 1 GB free, or the system swapped 256 MB or more to disk |
-| ⛔ won't fit | Needs more memory than is free, or the engine refused to load it |
+| ❌ risky | Under 1 GB free, or the system swapped 256 MB or more to disk (or, for estimates, it needs more than is free right now, so loading it would push other apps to swap) |
+| ⛔ won't fit | Needs more memory than this machine has, or the engine refused to load it |
 
 Free memory depends on what else is open, so results reflect your machine as it is when you measure. Adjust the levels with `FitThresholds`, e.g. `result.fit_report(FitThresholds(safe_mb=4096, tight_mb=2048))`. Each `FitResult` (in `report.results`) has the numbers, `report.safe_models()` lists the models that fit comfortably, `report.best()` is the largest of them (bigger models are usually more capable) and `report.fastest()` the fastest.
 

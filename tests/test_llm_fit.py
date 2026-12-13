@@ -185,12 +185,30 @@ class TestEstimateFit(unittest.TestCase):
                          ["llama3.2:1b", "llama3.2:latest", "llama3.1:8b", "llama3.1:70b"])
         verdicts = {r.model: r.verdict for r in report.results}
         # 4096 free: 1b needs ~1488 -> 2608 left (safe); 3b ~2423 -> 1673 (tight);
-        # 8b ~5640 -> negative (won't fit); 70b is bigger than the machine.
+        # 8b ~5640 -> more than is free but less than the machine (risky: it swaps);
+        # 70b is bigger than the machine (won't fit).
         self.assertEqual(verdicts, {"llama3.2:1b": SAFE, "llama3.2:latest": TIGHT,
-                                    "llama3.1:8b": WONT_FIT, "llama3.1:70b": WONT_FIT})
+                                    "llama3.1:8b": RISKY, "llama3.1:70b": WONT_FIT})
         self.assertIn("8.00 GB in total", report.results[3].reason)
+        self.assertIn("only 4.00 GB is free: loading it would push other apps to swap",
+                      report.results[2].reason)
+        self.assertEqual(report.results[2].lowest_free_mb, 0)
         self.assertEqual(report.recommendation(),
                          "Recommended: llama3.2:1b (the largest model that fits comfortably).")
+
+    def test_more_than_free_but_less_than_the_machine_is_risky(self):
+        # The case from an 8 GB Mac with apps open: 1.58 GB free, llama3.2 needs ~2.3 GB.
+        report = self.estimate(["llama3.2"], available=1618, total=8192)
+        result = report.results[0]
+        self.assertEqual(result.verdict, RISKY)
+        self.assertIn("Needs about 2.37 GB but only 1.58 GB is free", result.reason)
+        self.assertIn("Close some apps first", result.reason)
+        self.assertNotIn("in total", result.reason)
+
+    def test_bigger_than_the_machine_wont_fit_however_much_is_free(self):
+        report = self.estimate(["llama3.1:8b"], available=6000, total=6144)
+        self.assertEqual(report.results[0].verdict, WONT_FIT)
+        self.assertIn("6.00 GB in total", report.results[0].reason)
 
     def test_estimate_wording_is_about_the_future(self):
         report = self.estimate(available=2500)

@@ -12,6 +12,7 @@ as ``python -m smartprofiler``.
 import argparse
 import json
 import sys
+import warnings
 from typing import Callable, List, Optional
 
 DEFAULT_HOST = "http://localhost:11434"
@@ -27,6 +28,7 @@ OK, USAGE, NO_ENGINE = 0, 2, 3
 
 def main(argv: Optional[List[str]] = None, backend_factory: Optional[Callable] = None) -> int:
     _make_output_safe()
+    _hide_openssl_warning()
     parser = _parser()
     args = parser.parse_args(argv)
     if not getattr(args, "command", None):
@@ -191,6 +193,13 @@ def _version() -> str:
 
 def _err(message: str) -> None:
     print(message, file=sys.stderr)
+
+
+def _hide_openssl_warning() -> None:
+    """Hide urllib3's NotOpenSSLWarning, which every user of Apple's built-in Python
+    sees on import. It's about TLS to remote servers; this command only talks to
+    Ollama over plain HTTP on this machine. (The library itself leaves it alone.)"""
+    warnings.filterwarnings("ignore", message=r"urllib3 v2 only supports OpenSSL")
 
 
 def _make_output_safe() -> None:

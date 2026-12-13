@@ -270,11 +270,19 @@ def estimate_fit(
         after = available if is_loaded else available - need  # a loaded model already uses its memory
         common = dict(model=entry["name"], estimated=True, model_memory_mb=need,
                       free_before_mb=available, lowest_free_mb=max(after, 0))
-        if need > total * 0.9 or after < 0:
+        if need > total * 0.9:
+            # Bigger than the machine (less what the system itself needs): no amount
+            # of closing apps makes room.
             results.append(FitResult(verdict=WONT_FIT, **common, reason=(
-                f"Needs about {_mb(need)}; only {_mb(available)} is free"
-                + (" and this machine has " + _mb(total) + " in total." if need > total * 0.9 else ".")
-                + " Try a smaller or more quantized version.")))
+                f"Needs about {_mb(need)}, and this machine has {_mb(total)} in total. "
+                "Try a smaller or more quantized version.")))
+            continue
+        if after < 0:
+            # More than is free now, but the system can make room by moving other
+            # apps' memory to disk: it loads, at a cost.
+            results.append(FitResult(verdict=RISKY, **common, reason=(
+                f"Needs about {_mb(need)} but only {_mb(available)} is free: loading it would push "
+                "other apps to swap. Close some apps first, or prefer a smaller model.")))
             continue
         verdict, reason = assess(after, None, thresholds, estimated=True)
         if is_loaded:

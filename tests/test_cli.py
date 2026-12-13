@@ -13,7 +13,7 @@ from smartprofiler.llm import BackendStats, Chunk, LLMBackend, LLMBackendError
 
 INSTALLED = [
     {"name": "small:1b", "size_mb": 500.0},
-    {"name": "big:8b", "size_mb": 4700.0},
+    {"name": "big:8b", "size_mb": 7000.0},
 ]
 
 
@@ -87,7 +87,7 @@ class TestFit(CliTestCase):
         self.assertIn("Will it fit? This machine has 8.00 GB of memory (estimated", out)
         self.assertLess(out.index("small:1b"), out.index("big:8b"))
         self.assertIn("✅ safe", out)        # 4096 - 600 leaves plenty
-        self.assertIn("⛔ won't fit", out)   # 5640 needed, 4096 free
+        self.assertIn("⛔ won't fit", out)   # 8400 needed, more than the 8 GB machine
         self.assertIn("Recommended: small:1b", out)
         self.assertEqual(err, "")
 
@@ -99,7 +99,7 @@ class TestFit(CliTestCase):
     def test_measure_hint_names_models_that_may_fit(self):
         _, out, _ = self.run_cli("fit")
         self.assertIn("run: smartprofiler compare small:1b\n", out + "\n")  # big:8b won't fit
-        self.state["installed"] = [{"name": "big:8b", "size_mb": 4700.0}]
+        self.state["installed"] = [{"name": "big:8b", "size_mb": 7000.0}]
         _, out, _ = self.run_cli("fit")
         self.assertNotIn("smartprofiler compare", out)
         self.assertIn("need more.", out)
@@ -109,6 +109,14 @@ class TestFit(CliTestCase):
         self.assertIn("small:1b", out)
         self.assertNotIn("big:8b", out)
         self.assertIn("ollama pull nope:3b", out)
+
+    def test_model_bigger_than_free_memory_is_risky_and_suggested(self):
+        # More than is free (1.5 GB) but much less than the machine: it would swap, not fail.
+        self.state["installed"] = [{"name": "mid:3b", "size_mb": 2000.0}]
+        _, out, _ = self.run_cli("fit", available=1536, total=8192)
+        self.assertIn("❌ risky", out)
+        self.assertIn("would push other apps to swap", out)
+        self.assertIn("run: smartprofiler compare mid:3b", out)
 
     def test_runs_nothing(self):
         self.run_cli("fit")
@@ -226,6 +234,27 @@ class TestEntryPoints(unittest.TestCase):
             code = main(["fit", "--host", "http://127.0.0.1:9"])
         self.assertEqual(code, NO_ENGINE)
         self.assertIn("Can't reach Ollama", err.getvalue())
+
+    def test_hides_urllib3_openssl_warning(self):
+        # Apple's built-in Python 3.9 makes urllib3 warn on import; simulate that
+        # warning being raised while the command runs, in a fresh interpreter.
+        script = (
+            "import warnings, sys\n"
+            "from smartprofiler.cli import main\n"
+            "class Down:\n"
+            "    def version(self): return None\n"
+            "def factory(model):\n"
+            "    warnings.warn('urllib3 v2 only supports OpenSSL 1.1.1+, currently the ssl module is "
+            "compiled with LibreSSL 2.8.3')\n"
+            "    warnings.warn('some other warning')\n"
+            "    return Down()\n"
+            "sys.exit(main(['fit'], backend_factory=factory))\n"
+        )
+        proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, NO_ENGINE)
+        self.assertNotIn("urllib3 v2 only supports OpenSSL", proc.stderr)
+        self.assertIn("some other warning", proc.stderr)   # only that one warning is hidden
+        self.assertIn("Can't reach Ollama", proc.stderr)
 
     def test_python_dash_m(self):
         proc = subprocess.run([sys.executable, "-m", "smartprofiler", "--help"],
