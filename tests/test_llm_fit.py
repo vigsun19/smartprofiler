@@ -183,6 +183,18 @@ class TestEstimateFit(unittest.TestCase):
         self.assertEqual(report.recommendation(),
                          "Recommended: llama3.2:1b (the largest model that fits comfortably).")
 
+    def test_estimate_wording_is_about_the_future(self):
+        report = self.estimate(available=2500)
+        reasons = " ".join(r.reason for r in report.results)
+        self.assertNotIn("fell to", reasons)
+        self.assertNotIn("Leaves", reasons)
+        self.assertIn("Would leave only about", reasons)
+
+    def test_measured_wording_is_about_the_past(self):
+        self.assertIn("fell to 240 MB", assess(240)[1])
+        self.assertIn("Would leave only about 240 MB", assess(240, estimated=True)[1])
+        self.assertIn("Should leave about 3.0 GB", assess(3072, estimated=True)[1])
+
     def test_estimate_math(self):
         r = self.estimate(["llama3.2:1b"]).results[0]
         self.assertAlmostEqual(r.model_memory_mb, 1240 * 1.2)
@@ -256,7 +268,7 @@ class TestOllamaInstalledModels(unittest.TestCase):
 class TestCompareRecordsFitInputs(unittest.TestCase):
     def test_free_before_and_swap_columns(self):
         from tests.test_llm_compare import FakeBackend
-        result = compare_models(["small"], ["a"], progress=None,
+        result = compare_models(["small"], ["a"], progress=None, settle_s=0,
                                 backend_factory=lambda m: FakeBackend(m, [], set()))
         row = result.rows()[0]
         self.assertGreater(row["free_before_mb"], 0)

@@ -63,17 +63,22 @@ class FitResult:
 
 
 def assess(lowest_free_mb: float, swap_growth_mb: Optional[float] = None,
-           thresholds: Optional[FitThresholds] = None):
-    """Return ``(verdict, reason)`` for the lowest free memory seen while a model ran."""
+           thresholds: Optional[FitThresholds] = None, estimated: bool = False):
+    """Return ``(verdict, reason)`` for the lowest free memory seen while a model ran
+    (or, with ``estimated``, the free memory a model is expected to leave)."""
     t = thresholds or FitThresholds()
+    free = _mb(lowest_free_mb)
     if lowest_free_mb >= t.safe_mb:
-        verdict, reason = SAFE, f"Leaves {_mb(lowest_free_mb)} free."
+        verdict = SAFE
+        reason = f"Should leave about {free} free." if estimated else f"Leaves {free} free."
     elif lowest_free_mb >= t.tight_mb:
-        verdict, reason = TIGHT, (f"Runs, but leaves only {_mb(lowest_free_mb)} free. "
-                                  "Close other apps for the best performance.")
+        verdict = TIGHT
+        reason = (f"Should run, but would leave only about {free} free. " if estimated
+                  else f"Runs, but leaves only {free} free. ") + "Close other apps for the best performance."
     else:
-        verdict, reason = RISKY, (f"Free memory fell to {_mb(lowest_free_mb)}. Your machine may "
-                                  "slow down or swap; prefer a smaller model.")
+        verdict = RISKY
+        reason = (f"Would leave only about {free} free. " if estimated
+                  else f"Free memory fell to {free}. ") + "Your machine may slow down or swap; prefer a smaller model."
     if swap_growth_mb:
         if swap_growth_mb >= t.swap_mb:
             verdict = RISKY
@@ -241,7 +246,7 @@ def estimate_fit(
                 + (" and this machine has " + _mb(total) + " in total." if need > total * 0.9 else ".")
                 + " Try a smaller or more quantized version.")))
             continue
-        verdict, reason = assess(after, None, thresholds)
+        verdict, reason = assess(after, None, thresholds, estimated=True)
         if is_loaded:
             reason = "Already loaded. " + reason
         results.append(FitResult(verdict=verdict, reason=reason, **common))

@@ -3,6 +3,7 @@ import csv
 import json
 import math
 import os
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
@@ -128,6 +129,8 @@ def compare_models(
     runs: int = 1,
     warmup: bool = True,
     unload_between: bool = True,
+    unload_timeout_s: float = 30.0,
+    settle_s: float = 1.0,
     options: Optional[Dict[str, Any]] = None,
     track_memory: bool = True,
     backend_factory: Callable[[str], LLMBackend] = OllamaBackend,
@@ -147,6 +150,12 @@ def compare_models(
        latency figures, which describe the model once it is loaded.
     3. Each prompt is sent ``runs`` times.
     4. With ``unload_between``, the model is unloaded again.
+
+    Engines confirm an unload before the memory is actually freed, so after
+    unloading, the run waits (up to ``unload_timeout_s``) until the engine
+    reports nothing loaded, then ``settle_s`` more for the system to reclaim
+    the memory. Without this, a model would be measured while the previous
+    one was still in memory.
 
     A model that fails (for example because it isn't installed) gets its
     error in the ``error`` column, and the comparison carries on.
@@ -182,6 +191,10 @@ def compare_models(
             if unload_between:
                 for loaded in backend.loaded_models():
                     backend.unload(loaded)
+                if not _wait_until_unloaded(backend, unload_timeout_s):
+                    say(f"[{i}/{len(models)}] {model}: other models were still unloading after "
+                        f"{unload_timeout_s:g}s; memory figures may be low")
+                time.sleep(settle_s)  # let the system reclaim the memory before measuring
             profiler = LLMProfiler(backend, track_memory=track_memory, **profiler_kwargs)
             result.profiler = profiler
             # Free memory with this model not yet loaded: the starting point for its fit verdict.
@@ -207,6 +220,20 @@ def compare_models(
                     pass
         result.row = _row(result, warmup)
     return Comparison(results)
+
+
+def _wait_until_unloaded(backend: LLMBackend, timeout_s: float, poll_s: float = 0.25) -> bool:
+    """Wait until the engine reports no loaded models. False if it timed out."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            if not backend.loaded_models():
+                return True
+        except Exception:  # can't tell: don't block the run on it
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll_s)
 
 
 def _row(result: ModelResult, warmup: bool) -> Dict[str, Any]:

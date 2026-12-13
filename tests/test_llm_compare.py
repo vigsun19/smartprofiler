@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from unittest.mock import MagicMock
 
 import psutil
@@ -60,6 +61,7 @@ class TestCompareModels(unittest.TestCase):
     def run_compare(self, models, prompts=("p1", "p2"), loaded=(), **kwargs):
         self.log, self.loaded = [], set(loaded)
         kwargs.setdefault("track_memory", True)
+        kwargs.setdefault("settle_s", 0)
         return compare_models(list(models), list(prompts), progress=None,
                               backend_factory=lambda m: FakeBackend(m, self.log, self.loaded), **kwargs)
 
@@ -109,7 +111,7 @@ class TestCompareModels(unittest.TestCase):
         self.assertAlmostEqual(small["tokens_per_sec"], 100.0)
 
     def test_backend_factory_error_is_reported(self):
-        result = compare_models(["x"], ["a"], progress=None,
+        result = compare_models(["x"], ["a"], progress=None, settle_s=0,
                                 backend_factory=lambda m: OllamaBackend(m, host="http://example.com"))
         self.assertIn("non-local host", result.rows()[0]["error"])
 
@@ -120,13 +122,13 @@ class TestCompareModels(unittest.TestCase):
             def generate(self, prompt, options=None):
                 seen.append(options)
                 return super().generate(prompt, options)
-        compare_models(["small"], ["a", "b"], progress=None, options={"temperature": 0},
+        compare_models(["small"], ["a", "b"], progress=None, settle_s=0, options={"temperature": 0},
                        backend_factory=lambda m: Recording(m, [], set()))
         self.assertEqual(seen, [{"temperature": 0}] * 3)
 
     def test_progress_messages(self):
         messages = []
-        compare_models(["small"], ["a"], progress=messages.append,
+        compare_models(["small"], ["a"], progress=messages.append, settle_s=0,
                        backend_factory=lambda m: FakeBackend(m, [], set()))
         self.assertEqual(messages, ["[1/1] small: loading", "[1/1] small: call 1/1"])
 
@@ -134,7 +136,7 @@ class TestCompareModels(unittest.TestCase):
         for kwargs in ({"models": [], "prompts": ["a"]}, {"models": ["m"], "prompts": []},
                        {"models": ["m"], "prompts": ["a"], "runs": 0}):
             with self.assertRaises(ValueError):
-                compare_models(progress=None, **kwargs)
+                compare_models(progress=None, settle_s=0, **kwargs)
 
     def test_table_csv_json_plot(self):
         result = self.run_compare(["small", "missing"], prompts=["a"])
@@ -288,3 +290,66 @@ class TestOllamaMemoryHooks(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SlowUnloadBackend(FakeBackend):
+    """Like a real engine: an unloaded model keeps showing as loaded for a few polls."""
+
+    def __init__(self, model, log, loaded, polls_until_gone=3, free_log=None):
+        super().__init__(model, log, loaded)
+        self.pending = {}
+        self.polls_until_gone = polls_until_gone
+
+    def unload(self, model=None):
+        self.log.append(("unload", model or self.model))
+        self.pending[model or self.model] = self.polls_until_gone
+
+    def loaded_models(self):
+        for name in list(self.pending):
+            self.pending[name] -= 1
+            if self.pending[name] <= 0:
+                del self.pending[name]
+                self.loaded.discard(name)
+        self.log.append(("poll", sorted(self.loaded)))
+        return sorted(self.loaded)
+
+
+class TestWaitForUnload(unittest.TestCase):
+    def test_measures_only_after_previous_model_is_gone(self):
+        log, loaded = [], {"previous"}
+        free_checks = []
+        real_vm = psutil.virtual_memory
+
+        def vm():
+            free_checks.append(list(log))
+            return real_vm()
+
+        with unittest.mock.patch("smartprofiler.llm.compare.psutil.virtual_memory", side_effect=vm):
+            result = compare_models(["small"], ["a"], progress=None, settle_s=0,
+                                    backend_factory=lambda m: SlowUnloadBackend(m, log, loaded))
+        self.assertIsNotNone(result.rows()[0]["free_before_mb"])
+        # When free memory was read, the last poll had reported nothing loaded.
+        polls = [e for e in free_checks[0] if e[0] == "poll"]
+        self.assertEqual(polls[-1], ("poll", []))
+        self.assertGreater(len(polls), 2)  # it really waited
+
+    def test_gives_up_after_timeout_and_says_so(self):
+        class Stuck(FakeBackend):
+            def unload(self, model=None):
+                pass
+
+            def loaded_models(self):
+                return ["stuck-model"]
+        messages = []
+        start = time.monotonic()
+        result = compare_models(["small"], ["a"], progress=messages.append, settle_s=0, unload_timeout_s=0.3,
+                                backend_factory=lambda m: Stuck(m, [], set()))
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertTrue(any("still unloading" in m for m in messages))
+        self.assertAlmostEqual(result.rows()[0]["tokens_per_sec"], 100.0)  # the run carried on
+
+    def test_settle_time(self):
+        start = time.monotonic()
+        compare_models(["small"], ["a"], progress=None, settle_s=0.3,
+                       backend_factory=lambda m: FakeBackend(m, [], set()))
+        self.assertGreaterEqual(time.monotonic() - start, 0.3)
