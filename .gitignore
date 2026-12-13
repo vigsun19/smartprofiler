@@ -18,3 +18,6 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 .coverage*
+# Downloaded or built packages
+*.whl
+*.tar.gz
