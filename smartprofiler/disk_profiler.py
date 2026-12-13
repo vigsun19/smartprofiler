@@ -1,7 +1,7 @@
 import psutil
 import logging
 from contextlib import contextmanager
-from typing import Callable, Optional, Dict, Tuple
+from typing import Any, Callable, Optional, Dict, Tuple
 from .base_profiler import BaseProfiler
 
 class DiskProfiler(BaseProfiler):
@@ -26,7 +26,7 @@ class DiskProfiler(BaseProfiler):
         if disk_metrics:
             self.disk_metrics.update(disk_metrics)
 
-    def _get_disk_stats(self) -> Tuple[psutil._common.sdiskio, psutil._common.sdiskusage]:
+    def _get_disk_stats(self) -> Tuple[Optional[Any], Any]:
         """Get current disk I/O and usage stats."""
         try:
             io_stats = psutil.disk_io_counters()
@@ -39,23 +39,29 @@ class DiskProfiler(BaseProfiler):
     def _log_disk_diff(
         self,
         label: str,
-        before_io: psutil._common.sdiskio,
-        after_io: psutil._common.sdiskio,
-        before_usage: psutil._common.sdiskusage,
-        after_usage: psutil._common.sdiskusage
+        before_io: Any,
+        after_io: Any,
+        before_usage: Any,
+        after_usage: Any
     ):
         """Log and store the difference in disk I/O and usage stats."""
         metrics = {}
-        if self.disk_metrics.get('read_bytes'):
+        # psutil returns None for I/O counters on systems that don't expose
+        # them (some containers and VMs); record disk usage only in that case.
+        io_available = before_io is not None and after_io is not None
+        if not io_available and any(self.disk_metrics.get(k) for k in
+                                    ('read_bytes', 'write_bytes', 'read_count', 'write_count')):
+            self.logger.warning(f"{label} - Disk I/O counters are not available on this system")
+        if io_available and self.disk_metrics.get('read_bytes'):
             metrics['read_bytes'] = after_io.read_bytes - before_io.read_bytes
             self.logger.info(f"{label} - Bytes read: {metrics['read_bytes']}")
-        if self.disk_metrics.get('write_bytes'):
+        if io_available and self.disk_metrics.get('write_bytes'):
             metrics['write_bytes'] = after_io.write_bytes - before_io.write_bytes
             self.logger.info(f"{label} - Bytes written: {metrics['write_bytes']}")
-        if self.disk_metrics.get('read_count'):
+        if io_available and self.disk_metrics.get('read_count'):
             metrics['read_count'] = after_io.read_count - before_io.read_count
             self.logger.info(f"{label} - Read operations: {metrics['read_count']}")
-        if self.disk_metrics.get('write_count'):
+        if io_available and self.disk_metrics.get('write_count'):
             metrics['write_count'] = after_io.write_count - before_io.write_count
             self.logger.info(f"{label} - Write operations: {metrics['write_count']}")
         if self.disk_metrics.get('disk_usage'):
