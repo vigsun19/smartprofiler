@@ -1,0 +1,283 @@
+import csv
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import MagicMock
+
+import psutil
+
+from smartprofiler.llm import (BackendStats, Chunk, LLMBackend, LLMBackendError, LLMProfiler,
+                               MemorySampler, OllamaBackend, compare_models)
+from smartprofiler.llm.backends import _same_model
+from smartprofiler.llm.memory import find_processes_by_name
+
+MB = 1024 * 1024
+
+
+class FakeBackend(LLMBackend):
+    """In-memory engine: fixed token counts, a speed per model, and a call log."""
+    name = "fake"
+    speeds = {"small": 100.0, "big": 25.0}
+    sizes = {"small": 800, "big": 4000}
+
+    def __init__(self, model, log, loaded):
+        super().__init__(model)
+        self.log, self.loaded = log, loaded
+
+    def generate(self, prompt, options=None):
+        self.log.append(("generate", self.model, prompt))
+        if self.model not in self.speeds:
+            raise LLMBackendError(f"model {self.model!r} not found")
+        cold = self.model not in self.loaded
+        self.loaded.add(self.model)
+        yield Chunk(text="ok", is_token=True)
+        yield Chunk(done=True, stats=BackendStats(
+            prompt_tokens=10, completion_tokens=50,
+            eval_time_s=50 / self.speeds[self.model],
+            load_time_s=3.0 if cold else 0.01))
+
+    def chat(self, messages, options=None):
+        return self.generate("chat")
+
+    def model_memory(self):
+        if self.model in self.loaded:
+            return {"model_size_mb": float(self.sizes[self.model]), "model_vram_mb": float(self.sizes[self.model])}
+        return None
+
+    def loaded_models(self):
+        return sorted(self.loaded)
+
+    def unload(self, model=None):
+        self.log.append(("unload", model or self.model))
+        self.loaded.discard(model or self.model)
+
+
+class TestCompareModels(unittest.TestCase):
+    def run_compare(self, models, prompts=("p1", "p2"), loaded=(), **kwargs):
+        self.log, self.loaded = [], set(loaded)
+        kwargs.setdefault("track_memory", True)
+        return compare_models(list(models), list(prompts), progress=None,
+                              backend_factory=lambda m: FakeBackend(m, self.log, self.loaded), **kwargs)
+
+    def test_rows_per_model(self):
+        result = self.run_compare(["small", "big"], runs=2)
+        small, big = result.rows()
+        self.assertEqual(small["model"], "small")
+        self.assertAlmostEqual(small["tokens_per_sec"], 100.0)
+        self.assertAlmostEqual(big["tokens_per_sec"], 25.0)
+        self.assertEqual(small["calls"], 4)  # 2 prompts x 2 runs, warm-up excluded
+        self.assertEqual(small["cold_load_s"], 3.0)
+        self.assertEqual(small["model_size_mb"], 800)
+        self.assertEqual(big["model_vram_mb"], 4000)
+        self.assertIsNotNone(small["min_available_mb"])
+        self.assertIsNone(small["error"])
+
+    def test_warmup_is_separate_from_measured_calls(self):
+        result = self.run_compare(["small"], prompts=["a"], runs=3)
+        labels = [e["label"] for e in result.results[0].profiler.get_stats()]
+        self.assertEqual(labels, ["warmup", "measured", "measured", "measured"])
+        loads = [e["metrics"]["load_time_s"] for e in result.results[0].profiler.get_stats()]
+        self.assertEqual(loads[0], 3.0)  # only the first call loads the model
+        self.assertTrue(all(v < 1 for v in loads[1:]))
+
+    def test_without_warmup(self):
+        result = self.run_compare(["small"], prompts=["a"], warmup=False)
+        self.assertIsNone(result.rows()[0]["cold_load_s"])
+        self.assertEqual(result.rows()[0]["calls"], 1)
+
+    def test_unloads_everything_first_and_each_model_after(self):
+        self.run_compare(["small", "big"], prompts=["a"], loaded={"other-app-model"})
+        unloads = [entry[1] for entry in self.log if entry[0] == "unload"]
+        self.assertEqual(unloads, ["other-app-model", "small", "big"])
+        # each model starts cold, so each reports a load time
+        self.assertEqual(self.loaded, set())
+
+    def test_keep_loaded(self):
+        result = self.run_compare(["small"], prompts=["a"], loaded={"small"}, unload_between=False)
+        self.assertFalse(any(entry[0] == "unload" for entry in self.log))
+        self.assertLess(result.rows()[0]["cold_load_s"], 1)  # it was already warm
+
+    def test_failing_model_does_not_stop_the_rest(self):
+        result = self.run_compare(["missing", "small"], prompts=["a"])
+        missing, small = result.rows()
+        self.assertIn("not found", missing["error"])
+        self.assertIsNone(missing["tokens_per_sec"])
+        self.assertAlmostEqual(small["tokens_per_sec"], 100.0)
+
+    def test_backend_factory_error_is_reported(self):
+        result = compare_models(["x"], ["a"], progress=None,
+                                backend_factory=lambda m: OllamaBackend(m, host="http://example.com"))
+        self.assertIn("non-local host", result.rows()[0]["error"])
+
+    def test_options_reach_every_call(self):
+        seen = []
+
+        class Recording(FakeBackend):
+            def generate(self, prompt, options=None):
+                seen.append(options)
+                return super().generate(prompt, options)
+        compare_models(["small"], ["a", "b"], progress=None, options={"temperature": 0},
+                       backend_factory=lambda m: Recording(m, [], set()))
+        self.assertEqual(seen, [{"temperature": 0}] * 3)
+
+    def test_progress_messages(self):
+        messages = []
+        compare_models(["small"], ["a"], progress=messages.append,
+                       backend_factory=lambda m: FakeBackend(m, [], set()))
+        self.assertEqual(messages, ["[1/1] small: loading", "[1/1] small: call 1/1"])
+
+    def test_invalid_arguments(self):
+        for kwargs in ({"models": [], "prompts": ["a"]}, {"models": ["m"], "prompts": []},
+                       {"models": ["m"], "prompts": ["a"], "runs": 0}):
+            with self.assertRaises(ValueError):
+                compare_models(progress=None, **kwargs)
+
+    def test_table_csv_json_plot(self):
+        result = self.run_compare(["small", "missing"], prompts=["a"])
+        table = result.table()
+        lines = table.splitlines()
+        self.assertTrue(lines[0].startswith("| Model"))
+        self.assertIn("100.0", table)
+        self.assertIn("not found", table)
+        self.assertEqual(len({len(line) for line in lines}), 1)  # columns line up
+        with tempfile.TemporaryDirectory() as d:
+            result.to_csv(os.path.join(d, "r.csv"))
+            with open(os.path.join(d, "r.csv")) as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual([r["model"] for r in rows], ["small", "missing"])
+            result.to_json(os.path.join(d, "r.json"))
+            with open(os.path.join(d, "r.json")) as f:
+                self.assertEqual(json.load(f)[0]["model"], "small")
+            path = result.plot(output_dir=d)
+            self.assertTrue(os.path.getsize(path) > 0)
+
+    def test_plot_with_no_data(self):
+        result = self.run_compare(["missing"], prompts=["a"])
+        self.assertIsNone(result.plot(output_dir=tempfile.gettempdir()))
+
+
+class TestMemorySampler(unittest.TestCase):
+    def test_measures_a_growing_process(self):
+        script = ("import time\nblocks=[]\nfor _ in range(6):\n"
+                  "    blocks.append(bytearray(20*1024*1024)); time.sleep(0.05)\ntime.sleep(5)")
+        child = subprocess.Popen([sys.executable, "-c", script])
+        try:
+            proc = psutil.Process(child.pid)
+            sampler = MemorySampler(lambda: [proc], interval=0.02).start()
+            time.sleep(0.6)
+            metrics = sampler.stop()
+        finally:
+            child.kill()
+            child.wait()
+        self.assertGreater(metrics["peak_rss_mb"], 100)  # ~120 MB allocated
+        self.assertGreaterEqual(metrics["peak_rss_mb"], metrics["rss_mb"] - 1e-6)
+        self.assertGreater(metrics["min_available_mb"], 0)
+        self.assertGreater(sampler.samples, 5)
+
+    def test_process_that_exits_is_ignored(self):
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc = psutil.Process(child.pid)
+        child.wait()
+        sampler = MemorySampler(lambda: [proc], interval=0.01).start()
+        time.sleep(0.05)
+        metrics = sampler.stop()
+        self.assertNotIn("peak_rss_mb", metrics)
+        self.assertIn("min_available_mb", metrics)
+
+    def test_discovery_errors_are_swallowed(self):
+        def broken():
+            raise RuntimeError("no access")
+        metrics = MemorySampler(broken, interval=0.01).start().stop()
+        self.assertNotIn("peak_rss_mb", metrics)
+
+    def test_rediscovers_new_processes(self):
+        procs = []
+        sampler = MemorySampler(lambda: list(procs), interval=0.01, rediscover_every=2).start()
+        procs.append(psutil.Process())  # appears after sampling started
+        time.sleep(0.1)
+        metrics = sampler.stop()
+        self.assertIn("peak_rss_mb", metrics)
+
+    def test_find_by_name_includes_children(self):
+        me = psutil.Process()
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+        try:
+            time.sleep(0.1)
+            found = {p.pid for p in find_processes_by_name(me.name())}
+            self.assertIn(me.pid, found)
+            self.assertIn(child.pid, found)
+            self.assertEqual(find_processes_by_name("no-such-process-name-xyz"), [])
+        finally:
+            child.kill()
+            child.wait()
+
+
+class TestOllamaMemoryHooks(unittest.TestCase):
+    def backend(self, models):
+        session = MagicMock()
+        ps = MagicMock(status_code=200)
+        ps.json.return_value = {"models": models}
+        session.get.return_value = ps
+        session.post.return_value = MagicMock(status_code=200)
+        return OllamaBackend("llama3.2", session=session), session
+
+    def test_model_memory_from_ps(self):
+        backend, _ = self.backend([
+            {"name": "qwen3:4b", "size": 3000 * MB, "size_vram": 3000 * MB},
+            {"name": "llama3.2:latest", "size": 2048 * MB, "size_vram": 1024 * MB},
+        ])
+        self.assertEqual(backend.model_memory(), {"model_size_mb": 2048.0, "model_vram_mb": 1024.0})
+        self.assertEqual(backend.loaded_models(), ["qwen3:4b", "llama3.2:latest"])
+
+    def test_model_not_loaded(self):
+        backend, _ = self.backend([{"name": "qwen3:4b", "size": 1}])
+        self.assertIsNone(backend.model_memory())
+
+    def test_ps_failure_means_unknown(self):
+        backend, session = self.backend([])
+        session.get.side_effect = OSError("refused")
+        self.assertIsNone(backend.model_memory())
+        self.assertEqual(backend.loaded_models(), [])
+
+    def test_unload(self):
+        backend, session = self.backend([])
+        backend.unload("qwen3:4b")
+        payload = session.post.call_args.kwargs["json"]
+        self.assertEqual(payload, {"model": "qwen3:4b", "keep_alive": 0, "stream": False})
+
+    def test_unload_error(self):
+        backend, session = self.backend([])
+        session.post.return_value = MagicMock(status_code=500, text="boom")
+        session.post.return_value.json.side_effect = ValueError
+        with self.assertRaisesRegex(LLMBackendError, "boom"):
+            backend.unload()
+
+    def test_same_model(self):
+        self.assertTrue(_same_model("llama3.2:latest", "llama3.2"))
+        self.assertTrue(_same_model("llama3.2:1b", "llama3.2:1b"))
+        self.assertFalse(_same_model("llama3.2:1b", "llama3.2"))
+
+    def test_profiler_survives_memory_errors(self):
+        class Broken(FakeBackend):
+            def model_memory(self):
+                raise RuntimeError("engine gone")
+
+            def memory_processes(self):
+                raise RuntimeError("no access")
+        profiler = LLMProfiler(Broken("small", [], set()), enable_logging=False)
+        self.assertEqual(profiler.generate("q"), "ok")
+        self.assertEqual(profiler.get_stats()[0]["status"], "ok")
+
+    def test_track_memory_off(self):
+        profiler = LLMProfiler(FakeBackend("small", [], set()), track_memory=False, enable_logging=False)
+        profiler.generate("q")
+        self.assertNotIn("min_available_mb", profiler.get_stats()[0]["metrics"])
+        self.assertNotIn("model_size_mb", profiler.get_stats()[0]["metrics"])
+
+
+if __name__ == "__main__":
+    unittest.main()

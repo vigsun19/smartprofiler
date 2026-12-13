@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from ..base_profiler import BaseProfiler
 from .backends import BackendStats, Chunk, LLMBackend
+from .memory import MemorySampler
 
 #: Metric keys recorded for every call. All values are numbers, so they work
 #: with :func:`smartprofiler.plot_profiling_stats`.
@@ -21,6 +22,12 @@ METRICS = (
     "prompt_tokens_per_sec",
     "load_time_s",
 )
+
+#: Memory metrics (MB), recorded when ``track_memory`` is on and the backend
+#: supports them: peak and final resident memory of the engine's processes,
+#: lowest system memory available during the call, and the engine's own report
+#: of the model's size and how much of it sits in GPU memory.
+MEMORY_METRICS = ("peak_rss_mb", "rss_mb", "min_available_mb", "model_size_mb", "model_vram_mb")
 
 
 class LLMProfiler(BaseProfiler):
@@ -43,9 +50,19 @@ class LLMProfiler(BaseProfiler):
         print(profiler.summary())
     """
 
-    def __init__(self, backend: LLMBackend, logger: Optional[Any] = None, **kwargs):
+    def __init__(self, backend: LLMBackend, logger: Optional[Any] = None,
+                 track_memory: bool = True, memory_interval: float = 0.05, **kwargs):
+        """
+        Args:
+            backend: The inference backend to send calls to.
+            logger: Optional logger (see :class:`~smartprofiler.base_profiler.BaseProfiler`).
+            track_memory: Sample the engine's memory during each call (see ``MEMORY_METRICS``).
+            memory_interval: Seconds between memory samples.
+        """
         super().__init__(logger=logger, **kwargs)
         self.backend = backend
+        self.track_memory = track_memory
+        self.memory_interval = memory_interval
         self._local = threading.local()
         self._lock = threading.Lock()
 
@@ -77,6 +94,9 @@ class LLMProfiler(BaseProfiler):
         stats: Optional[BackendStats] = None
         first_token_at: Optional[float] = None
         status = "error"
+        sampler = None
+        if self.track_memory:
+            sampler = MemorySampler(self.backend.memory_processes, interval=self.memory_interval).start()
         t0 = time.perf_counter()
         try:
             for chunk in start():
@@ -93,7 +113,15 @@ class LLMProfiler(BaseProfiler):
         finally:
             wall = time.perf_counter() - t0
             ttft = first_token_at - t0 if first_token_at is not None else None
-            self._record(label, kind, status, wall, ttft, stats or BackendStats())
+            memory = {}
+            if sampler is not None:
+                memory.update(sampler.stop())
+                try:
+                    memory.update(self.backend.model_memory() or {})
+                except Exception as exc:  # memory figures must never break the call
+                    if self.enable_logging:
+                        self.logger.log(logging.DEBUG, f"Could not read model memory: {exc}")
+            self._record(label, kind, status, wall, ttft, stats or BackendStats(), memory)
 
     # ----- grouping calls under a label -------------------------------------
 
@@ -128,7 +156,7 @@ class LLMProfiler(BaseProfiler):
     # ----- recording and summarizing ---------------------------------------
 
     def _record(self, label: str, kind: str, status: str, wall: float,
-                ttft: Optional[float], s: BackendStats):
+                ttft: Optional[float], s: BackendStats, memory: Optional[Dict[str, float]] = None):
         tokens_per_sec = None
         if s.completion_tokens is not None:
             if s.eval_time_s:
@@ -150,6 +178,7 @@ class LLMProfiler(BaseProfiler):
             "load_time_s": s.load_time_s,
         }
         metrics = {k: v for k, v in values.items() if v is not None}
+        metrics.update(memory or {})
         entry = {
             "label": label,
             "metrics": metrics,
@@ -185,6 +214,11 @@ class LLMProfiler(BaseProfiler):
             return values[min(len(values) - 1, max(0, math.ceil(p / 100 * len(values)) - 1))]
 
         wall, ttft, tps = col("wall_time_s"), col("ttft_s"), col("tokens_per_sec")
+        all_metrics = [e["metrics"] for e in entries]
+
+        def peak(key):
+            values = [m[key] for m in all_metrics if key in m]
+            return max(values) if values else None
         return {
             "calls": len(entries),
             "completed": len(ok),
@@ -194,6 +228,11 @@ class LLMProfiler(BaseProfiler):
             "prompt_tokens_total": sum(col("prompt_tokens")),
             "completion_tokens_total": sum(col("completion_tokens")),
             "cold_starts": sum(1 for v in col("load_time_s") if v > 1.0),
+            "peak_rss_mb": peak("peak_rss_mb"),
+            "model_size_mb": peak("model_size_mb"),
+            "model_vram_mb": peak("model_vram_mb"),
+            "min_available_mb": min((m["min_available_mb"] for m in all_metrics
+                                     if "min_available_mb" in m), default=None),
         }
 
 

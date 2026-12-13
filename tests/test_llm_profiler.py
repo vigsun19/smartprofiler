@@ -32,7 +32,14 @@ def fake_session(lines, status_code=200):
     response.json.return_value = {"error": "model not found"}
     session = MagicMock()
     session.post.return_value = response
+    session.get.return_value = ps_response([])
     return session
+
+
+def ps_response(models):
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"models": models}
+    return response
 
 
 class TestOllamaBackend(unittest.TestCase):
