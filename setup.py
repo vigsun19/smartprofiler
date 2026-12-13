@@ -9,8 +9,8 @@ except FileNotFoundError:
 
 setup(
     name='smartprofiler',
-    version='1.1.0',
-    packages=find_packages(),
+    version='1.3.0',
+    packages=find_packages(exclude=['tests', 'tests.*']),
     install_requires=[
         'matplotlib>=3.5.0',
         'numpy>=1.21.0',
@@ -23,7 +23,7 @@ setup(
         # llama.cpp and MLX will add their packages here.
         'llm': [],
     },
-    description='A comprehensive Python library for profiling CPU, disk, memory, network I/O, and function calls with integrated visualization.',
+    description='A comprehensive Python library for profiling CPU, disk, memory, network I/O, function calls and local LLM inference, with integrated visualization.',
     long_description=long_description,
     long_description_content_type='text/markdown',
     author='Vignesh Sundaram',
@@ -36,10 +36,12 @@ setup(
         'Programming Language :: Python :: 3.9',
         'Programming Language :: Python :: 3.10',
         'Programming Language :: Python :: 3.11',
-        'Programming Language :: Python :: 3.12',  # Added Python 3.12 support
+        'Programming Language :: Python :: 3.12',
+        'Programming Language :: Python :: 3.13',
         'License :: OSI Approved :: MIT License',
         'Operating System :: OS Independent',
     ],
+    keywords=['profiling', 'performance', 'llm', 'ollama', 'inference', 'benchmark'],
     python_requires='>=3.8',
     include_package_data=True,  # Ensure non-code files are included
 )
