@@ -352,7 +352,7 @@ class TestWaitForUnload(unittest.TestCase):
         result = compare_models(["small"], ["a"], progress=messages.append, settle_s=0, unload_timeout_s=0.3,
                                 backend_factory=lambda m: Stuck(m, [], set()))
         self.assertLess(time.monotonic() - start, 5)
-        self.assertTrue(any("still unloading" in m for m in messages))
+        self.assertTrue(any("still being freed" in m for m in messages))
         self.assertAlmostEqual(result.rows()[0]["tokens_per_sec"], 100.0)  # the run carried on
 
     def test_settle_time(self):
@@ -360,3 +360,159 @@ class TestWaitForUnload(unittest.TestCase):
         compare_models(["small"], ["a"], progress=None, settle_s=0.3,
                        backend_factory=lambda m: FakeBackend(m, [], set()))
         self.assertGreaterEqual(time.monotonic() - start, 0.3)
+
+
+class TestWaitForMemoryToSettle(unittest.TestCase):
+    """Ollama stops listing a model before its process has released the memory."""
+
+    def fake_memory(self, values_mb):
+        """virtual_memory() that returns each value in turn, then repeats the last."""
+        it = iter(values_mb)
+        state = {"last": values_mb[0]}
+
+        def vm():
+            state["last"] = next(it, state["last"])
+            return unittest.mock.MagicMock(available=state["last"] * 1024 * 1024)
+        return vm
+
+    def test_waits_while_memory_is_still_coming_back(self):
+        from smartprofiler.llm.compare import _wait_for_memory_to_settle
+        rising = [1000, 1400, 1800, 2200, 2600, 3000, 3200, 3300]  # then flat at 3300
+        vm = self.fake_memory(rising)
+        with unittest.mock.patch("smartprofiler.llm.compare.psutil.virtual_memory", side_effect=vm), \
+                unittest.mock.patch("smartprofiler.llm.compare.time.sleep"), \
+                unittest.mock.patch("smartprofiler.llm.compare.time.monotonic",
+                                    side_effect=[i * 0.25 for i in range(1000)]):
+            self.assertTrue(_wait_for_memory_to_settle(timeout_s=30, window_s=1.0))
+            self.assertEqual(vm().available, 3300 * 1024 * 1024)  # it got past all the rising samples
+
+    def test_times_out_if_memory_keeps_rising(self):
+        from smartprofiler.llm.compare import _wait_for_memory_to_settle
+        vm = self.fake_memory([1000 + 100 * i for i in range(1000)])
+        with unittest.mock.patch("smartprofiler.llm.compare.psutil.virtual_memory", side_effect=vm), \
+                unittest.mock.patch("smartprofiler.llm.compare.time.sleep"), \
+                unittest.mock.patch("smartprofiler.llm.compare.time.monotonic",
+                                    side_effect=[i * 0.25 for i in range(1000)]):
+            self.assertFalse(_wait_for_memory_to_settle(timeout_s=5, window_s=1.0))
+
+    def test_falling_memory_counts_as_settled(self):
+        # Other apps taking memory is not memory coming back: don't wait for it.
+        from smartprofiler.llm.compare import _wait_for_memory_to_settle
+        vm = self.fake_memory([3000 - 50 * i for i in range(1000)])
+        with unittest.mock.patch("smartprofiler.llm.compare.psutil.virtual_memory", side_effect=vm), \
+                unittest.mock.patch("smartprofiler.llm.compare.time.sleep"), \
+                unittest.mock.patch("smartprofiler.llm.compare.time.monotonic",
+                                    side_effect=[i * 0.25 for i in range(1000)]):
+            self.assertTrue(_wait_for_memory_to_settle(timeout_s=30, window_s=1.0))
+
+    def test_zero_window_does_not_wait(self):
+        from smartprofiler.llm.compare import _wait_for_memory_to_settle
+        start = time.monotonic()
+        self.assertTrue(_wait_for_memory_to_settle(timeout_s=30, window_s=0))
+        self.assertLess(time.monotonic() - start, 0.1)
+
+    def test_real_system_settles_quickly_when_idle(self):
+        from smartprofiler.llm.compare import _wait_for_memory_to_settle
+        start = time.monotonic()
+        self.assertTrue(_wait_for_memory_to_settle(timeout_s=10, window_s=0.5, poll_s=0.05))
+        self.assertLess(time.monotonic() - start, 5)
+
+
+class FakeProc:
+    def __init__(self, rss_mb):
+        self.rss_mb = rss_mb
+
+    def memory_info(self):
+        return unittest.mock.MagicMock(rss=int(self.rss_mb * 1024 * 1024))
+
+
+class LateReleaseBackend(FakeBackend):
+    """Real Ollama on the Mac: stops listing the model at once, but its process
+    keeps the memory for a few more polls."""
+
+    def __init__(self, model, log, loaded, size_mb=2000, release_after=4):
+        super().__init__(model, log, loaded)
+        self.size_mb = size_mb
+        self.release_after = release_after
+        self.runner = None
+
+    def generate(self, prompt, options=None):
+        self.runner = FakeProc(self.size_mb)
+        yield from super().generate(prompt, options)
+
+    def loaded_model_memory(self):
+        return {m: float(self.size_mb) for m in self.loaded}
+
+    def unload(self, model=None):
+        super().unload(model)
+        self.countdown = self.release_after
+
+    def memory_processes(self):
+        procs = [FakeProc(50)]  # the server itself
+        if self.runner is not None:
+            if getattr(self, "countdown", None) is not None:
+                self.countdown -= 1
+                if self.countdown <= 0:
+                    self.runner = None
+                    self.countdown = None
+                    return procs
+            procs.append(self.runner)
+        return procs
+
+
+class TestUnloadAll(unittest.TestCase):
+    def test_waits_for_the_process_to_give_memory_back(self):
+        from smartprofiler.llm.compare import _engine_rss_mb, _unload_all
+        backend = LateReleaseBackend("small", [], set())
+        list(backend.generate("q"))
+        self.assertAlmostEqual(_engine_rss_mb(backend), 2050)
+        with unittest.mock.patch("smartprofiler.llm.compare.time.sleep"):
+            self.assertTrue(_unload_all(backend, timeout_s=30, settle_s=0))
+        self.assertIsNone(backend.runner)                   # the process really exited
+        self.assertAlmostEqual(_engine_rss_mb(backend), 50)  # memory is back
+
+    def test_times_out_if_memory_never_comes_back(self):
+        from smartprofiler.llm.compare import _unload_all
+        backend = LateReleaseBackend("small", [], set(), release_after=10 ** 9)
+        list(backend.generate("q"))
+        start = time.monotonic()
+        self.assertFalse(_unload_all(backend, timeout_s=0.5, settle_s=0))
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_nothing_loaded_returns_at_once(self):
+        from smartprofiler.llm.compare import _unload_all
+        start = time.monotonic()
+        self.assertTrue(_unload_all(FakeBackend("small", [], set()), timeout_s=30, settle_s=0))
+        self.assertLess(time.monotonic() - start, 0.5)
+
+    def test_engine_hooks_failing_do_not_block(self):
+        from smartprofiler.llm.compare import _unload_all
+
+        class Broken(FakeBackend):
+            def loaded_model_memory(self):
+                raise RuntimeError("no ps")
+
+            def memory_processes(self):
+                raise RuntimeError("no access")
+        self.assertTrue(_unload_all(Broken("small", [], {"small"}), timeout_s=5, settle_s=0))
+
+    def test_compare_waits_for_release_between_models_and_at_the_end(self):
+        backends = []
+
+        def factory(m):
+            b = LateReleaseBackend(m, [], set())
+            backends.append(b)
+            return b
+        with unittest.mock.patch("smartprofiler.llm.compare.time.sleep"):
+            compare_models(["small", "big"], ["a"], progress=None, settle_s=0, backend_factory=factory)
+        self.assertTrue(all(b.runner is None for b in backends))  # every model's process had exited
+
+
+class TestOllamaLoadedModelMemory(unittest.TestCase):
+    def test_reads_sizes_from_ps(self):
+        session = MagicMock()
+        ps = MagicMock(status_code=200)
+        ps.json.return_value = {"models": [{"name": "llama3.2:latest", "size": 2442 * MB}, {"name": "x:1b"}]}
+        session.get.return_value = ps
+        self.assertEqual(OllamaBackend("llama3.2", session=session).loaded_model_memory(),
+                         {"llama3.2:latest": 2442.0})

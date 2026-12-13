@@ -94,6 +94,10 @@ class LLMBackend(ABC):
         """Return the names of models the engine currently has loaded."""
         return []
 
+    def loaded_model_memory(self) -> Dict[str, float]:
+        """Return the memory (MB) of each loaded model, as the engine reports it."""
+        return {}
+
     def installed_models(self) -> List[Dict[str, Any]]:
         """Return the models available to the engine.
 
@@ -170,6 +174,10 @@ class OllamaBackend(LLMBackend):
 
     def loaded_models(self) -> List[str]:
         return [e.get("name") or e.get("model") for e in self._ps() if e.get("name") or e.get("model")]
+
+    def loaded_model_memory(self) -> Dict[str, float]:
+        return {(e.get("name") or e.get("model")): e["size"] / (1024 * 1024)
+                for e in self._ps() if (e.get("name") or e.get("model")) and e.get("size") is not None}
 
     def installed_models(self) -> List[Dict[str, Any]]:
         models = []

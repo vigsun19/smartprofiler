@@ -149,14 +149,17 @@ def compare_models(
        reported as ``cold_load_s``. Its timings are not part of the speed and
        latency figures, which describe the model once it is loaded.
     3. Each prompt is sent ``runs`` times.
-    4. With ``unload_between``, the model is unloaded again. After the last
-       model, the run waits for that unload to finish before returning.
+    4. With ``unload_between``, the model is unloaded again, and the run
+       waits for its memory to be freed, so the next model (or whatever runs
+       after the comparison, such as ``estimate_fit``) starts from a clean slate.
 
-    Engines confirm an unload before the memory is actually freed, so after
-    unloading, the run waits (up to ``unload_timeout_s``) until the engine
-    reports nothing loaded, then ``settle_s`` more for the system to reclaim
-    the memory. Without this, a model would be measured while the previous
-    one was still in memory.
+    Engines confirm an unload, and even stop listing the model, before its
+    process has exited and the memory is free. So after unloading, the run
+    waits (up to ``unload_timeout_s`` in all) until the engine reports nothing
+    loaded, the engine's processes have given back at least half the memory
+    the unloaded models used, and free memory has stopped rising for
+    ``settle_s`` seconds. Without this, a model would be measured while the
+    previous one was still in memory.
 
     A model that fails (for example because it isn't installed) gets its
     error in the ``error`` column, and the comparison carries on.
@@ -190,12 +193,9 @@ def compare_models(
         try:
             backend = backend_factory(model)
             if unload_between:
-                for loaded in backend.loaded_models():
-                    backend.unload(loaded)
-                if not _wait_until_unloaded(backend, unload_timeout_s):
-                    say(f"[{i}/{len(models)}] {model}: other models were still unloading after "
+                if not _unload_all(backend, unload_timeout_s, settle_s):
+                    say(f"[{i}/{len(models)}] {model}: memory was still being freed after "
                         f"{unload_timeout_s:g}s; memory figures may be low")
-                time.sleep(settle_s)  # let the system reclaim the memory before measuring
             profiler = LLMProfiler(backend, track_memory=track_memory, **profiler_kwargs)
             result.profiler = profiler
             # Free memory with this model not yet loaded: the starting point for its fit verdict.
@@ -216,15 +216,86 @@ def compare_models(
         finally:
             if unload_between and backend is not None:
                 try:
-                    backend.unload()
+                    _unload_all(backend, unload_timeout_s, settle_s)
                 except Exception:  # best effort: the model may never have loaded
                     pass
         result.row = _row(result, warmup)
-    if unload_between and backend is not None:
-        # Hand the machine back with the memory really freed, so whatever runs
-        # next (estimate_fit, another comparison) doesn't count the last model.
-        _wait_until_unloaded(backend, unload_timeout_s)
     return Comparison(results)
+
+
+def _unload_all(backend: LLMBackend, timeout_s: float, settle_s: float) -> bool:
+    """Unload every model the engine has loaded and wait until the memory is
+    really free. Returns False if that took longer than ``timeout_s``."""
+    deadline = time.monotonic() + timeout_s
+
+    def left():
+        return max(0.0, deadline - time.monotonic())
+
+    sizes = _safe(backend.loaded_model_memory, {})
+    names = _safe(backend.loaded_models, []) or list(sizes)
+    rss_before = _engine_rss_mb(backend)
+    for name in names:
+        backend.unload(name)
+    ok = _wait_until_unloaded(backend, left())
+    freed = sum(sizes.values())
+    if names and freed and rss_before is not None:
+        # The engine stops listing a model before its process exits; wait for the
+        # memory itself. Half the reported size is a clear sign the process is gone.
+        ok = _wait_for_engine_rss(backend, rss_before - freed / 2, left()) and ok
+    return _wait_for_memory_to_settle(left(), settle_s) and ok
+
+
+def _engine_rss_mb(backend: LLMBackend) -> Optional[float]:
+    """Total resident memory of the engine's processes, or None if they can't be seen."""
+    procs = _safe(backend.memory_processes, [])
+    if not procs:
+        return None
+    total = 0
+    for proc in procs:
+        try:
+            total += proc.memory_info().rss
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+    return total / (1024 * 1024)
+
+
+def _wait_for_engine_rss(backend: LLMBackend, target_mb: float, timeout_s: float, poll_s: float = 0.25) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while True:
+        rss = _engine_rss_mb(backend)
+        if rss is None or rss <= target_mb:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll_s)
+
+
+def _safe(fn, default):
+    try:
+        return fn()
+    except Exception:  # an engine hook failing must not stop the comparison
+        return default
+
+
+def _wait_for_memory_to_settle(timeout_s: float, window_s: float, tolerance_mb: float = 32,
+                               poll_s: float = 0.25) -> bool:
+    """Wait until free memory has risen by less than ``tolerance_mb`` over the last
+    ``window_s`` seconds, i.e. memory being released has come back. False on timeout."""
+    if window_s <= 0:
+        return True
+    start = time.monotonic()
+    samples = []
+    while True:
+        now = time.monotonic()
+        available = psutil.virtual_memory().available / (1024 * 1024)
+        samples.append((now, available))
+        if now - start >= window_s:
+            earlier = [a for t, a in samples if t <= now - window_s]
+            if earlier and available - earlier[-1] < tolerance_mb:
+                return True
+        if now - start >= timeout_s:
+            return False
+        time.sleep(poll_s)
 
 
 def _wait_until_unloaded(backend: LLMBackend, timeout_s: float, poll_s: float = 0.25) -> bool:
