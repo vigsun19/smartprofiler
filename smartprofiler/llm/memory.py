@@ -66,6 +66,9 @@ class MemorySampler:
         self._stop.set()
         if self._thread is not None:
             self._thread.join()
+        # Look again: a process started since the last lookup (e.g. a model
+        # loaded during a short call) would otherwise be missed.
+        self._procs = self._safe_find()
         self._sample()
         metrics: Dict[str, float] = {}
         if self.saw_process:
