@@ -31,8 +31,10 @@ def main():
 
     # 3. Streaming chat: time to first token is measured as text arrives.
     print("Streaming reply: ", end="", flush=True)
+    # The profiler logs each call when it finishes, so this log line is
+    # printed right after the streamed text.
     for text in profiler.stream_chat(
-        [{"role": "user", "content": "Explain what a profiler does in one sentence."}],
+        [{"role": "user", "content": "In one sentence, what does a code profiler do in software development?"}],
         label="streaming chat",
     ):
         print(text, end="", flush=True)
