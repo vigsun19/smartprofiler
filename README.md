@@ -317,7 +317,7 @@ Contributions to SmartProfiler are welcome! Whether you're fixing a bug, adding 
 
 ### Contributor Recognition
 
-All contributors will be credited in the CONTRIBUTORS.md file, and their work will be documented in GitHub pull requests, providing clear evidence of their contributions for professional portfolios, including EB1A visa applications.
+All contributors will be credited in the CONTRIBUTORS.md file, and their work will be documented in GitHub pull requests, so every contribution is recognized.
 
 ### Code of Conduct
 
