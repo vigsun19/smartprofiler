@@ -1,6 +1,6 @@
 # SmartProfiler
 
-**SmartProfiler** is a comprehensive Python library designed to help you profile and optimize your code by tracking **execution time, disk I/O, memory usage, network I/O, and function call counts**. It provides an all-in-one solution for performance analysis, complete with integrated visualization to make sense of your profiling data. Whether you're debugging bottlenecks, optimizing resource usage, or monitoring function calls, SmartProfiler offers a simple and efficient toolset for your needs.
+**SmartProfiler** is a comprehensive Python library designed to help you profile and optimize your code by tracking **execution time, disk I/O, memory usage, network I/O, and function call counts**, and to profile **local LLM inference** (latency, tokens/sec and memory for models running on your own machine). It provides an all-in-one solution for performance analysis, complete with integrated visualization to make sense of your profiling data. Whether you're debugging bottlenecks, optimizing resource usage, or monitoring function calls, SmartProfiler offers a simple and efficient toolset for your needs.
 
 **[GitHub Repository](https://github.com/vigsun19/smartprofiler)**
 
@@ -11,6 +11,7 @@
 - **Flexible Profiling**: Use decorators or context managers to profile at the function, block, or line level with minimal setup.
 - **Lightweight**: Designed to introduce minimal performance overhead while providing accurate profiling data.
 - **Detailed Logging**: Integration with Python's logging framework for real-time insights into your code's performance.
+- **Private LLM Profiling**: Measure and compare local models without prompts or outputs leaving your machine.
 
 ## Features
 
@@ -27,13 +28,27 @@ Install **SmartProfiler** via pip:
 pip install smartprofiler
 ```
 
+To profile local LLM inference, install the `llm` extra:
+```bash
+pip install "smartprofiler[llm]"
+```
+
 ### Requirements:
 
-Python 3.8 or higher
-Dependencies: matplotlib, numpy, requests, psutil
+- Python 3.8 or higher
+- Dependencies: matplotlib, numpy, requests, psutil
+- LLM profiling: a running [Ollama](https://ollama.com) server with at least one model pulled (e.g. `ollama pull llama3.2`)
+
+## What's New in 1.3.0
+
+- **Local LLM inference profiling** (`smartprofiler.llm`): latency, time to first token, tokens/sec and memory per call for Ollama models, with a privacy-first design. See [section 4](#4-local-llm-inference-profiling).
+- **Model comparison**: `compare_models` benchmarks several models side by side.
+- **Fixed**: `import smartprofiler` failed with psutil 7.
+- **Fixed**: `DiskProfiler` crashed on systems that expose no disk I/O counters.
+- **Fixed**: the package no longer installs a top-level `tests` module or leftover files from older versions.
 
 ## Usage Examples
-SmartProfiler provides a unified interface through profiler classes (CPUProfiler, DiskProfiler, etc.) that can be used as decorators or context managers. Below are examples demonstrating how to use the library for profiling and visualization.
+SmartProfiler provides a unified interface through profiler classes (CPUProfiler, DiskProfiler, LLMProfiler, etc.) that can be used as decorators or context managers. Below are examples demonstrating how to use the library for profiling and visualization.
 
 ### 1. General Usage Examples
 
@@ -266,7 +281,7 @@ cpu_profiler.summarize_stats()
 
 ### 4. Local LLM Inference Profiling
 
-`smartprofiler.llm` profiles models running on your own machine. Version 1 supports [Ollama](https://ollama.com); llama.cpp and MLX backends are planned.
+`smartprofiler.llm` profiles models running on your own machine. It currently supports [Ollama](https://ollama.com); llama.cpp and MLX backends are planned. Start Ollama and pull a model before running these examples.
 
 ```bash
 pip install "smartprofiler[llm]"
@@ -321,9 +336,9 @@ print(profiler.summary())
 from smartprofiler.llm import compare_models
 
 result = compare_models(
-    ["llama3.2:1b", "llama3.2:3b", "qwen3:4b"],
-    prompts=["Explain recursion in two sentences.", "Summarize the plot of Hamlet."],
-    runs=3,
+    ["llama3.2", "llama3.2:1b"],
+    prompts=["Explain recursion in two sentences.", "Name three uses of a hash map."],
+    runs=2,
     options={"temperature": 0},
 )
 print(result.table())
@@ -331,9 +346,16 @@ result.plot(output_dir="output")   # bar chart per metric
 result.to_csv("comparison.csv")    # or result.to_json(...)
 ```
 
+Example output on an Apple Silicon laptop:
+
 ```
-| Model       | Tokens/s | TTFT p50 (s) | Latency p50 (s) | Load (s) | Model mem (MB) | GPU mem (MB) | Peak RSS (MB) | ...
+| Model       | Tokens/s | TTFT p50 (s) | TTFT p95 (s) | Latency p50 (s) | Latency p95 (s) | Load (s) | Model mem (MB) | GPU mem (MB) | Peak RSS (MB) | Min free (MB) | Calls |
+|-------------|----------|--------------|--------------|-----------------|-----------------|----------|----------------|--------------|---------------|---------------|-------|
+| llama3.2    | 38.4     | 0.040        | 0.088        | 1.92            | 5.23            | 2.89     | 2442           | 2442         | 2493          | 932           | 4     |
+| llama3.2:1b | 62.7     | 0.024        | 0.182        | 1.28            | 3.01            | 2.37     | 1448           | 1448         | 1490          | 1459          | 4     |
 ```
+
+The 1B model generates about 60% faster and needs about 1 GB less memory. "Min free" shows how much memory the rest of the system had left while each model ran.
 
 Each model starts cold: models already loaded are unloaded first, a warm-up call measures the load time, and the speed and latency figures come from the calls after it. Unloading also affects models other apps are using, which reload on their next request. Pass `unload_between=False` to leave loaded models alone. A model that fails (for example, one that isn't installed) gets its error in the table, and the run carries on.
 

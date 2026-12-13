@@ -202,6 +202,13 @@ class TestMemorySampler(unittest.TestCase):
         metrics = sampler.stop()
         self.assertIn("peak_rss_mb", metrics)
 
+    def test_process_started_late_in_a_short_call_is_counted(self):
+        procs = []
+        sampler = MemorySampler(lambda: list(procs), interval=0.01, rediscover_every=1000).start()
+        procs.append(psutil.Process())  # appears before the next lookup is due
+        metrics = sampler.stop()
+        self.assertIn("peak_rss_mb", metrics)
+
     def test_find_by_name_includes_children(self):
         me = psutil.Process()
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
