@@ -31,6 +31,11 @@ _RANK = {SAFE: 0, TIGHT: 1, RISKY: 2, WONT_FIT: 3}
 #: length. Longer contexts need more.
 DEFAULT_OVERHEAD = 1.2
 
+#: Rough memory the operating system itself keeps in use with no apps open
+#: (about what an idle 8 GB Mac leaves unavailable). Used only to choose the
+#: advice: "close some apps" or "use a smaller model".
+IDLE_SYSTEM_MB = 3072
+
 _MB = 1024 * 1024
 
 
@@ -60,13 +65,33 @@ class FitResult:
     lowest_free_mb: Optional[float] = None
     swap_growth_mb: Optional[float] = None
     tokens_per_sec: Optional[float] = None
+    #: Whether the model would leave enough free on this machine with no other
+    #: apps open (a rough guide; ``None`` if its memory is unknown).
+    fits_when_idle: Optional[bool] = None
+
+
+def fits_when_idle(model_memory_mb: Optional[float], total_mb: float,
+                   thresholds: Optional[FitThresholds] = None) -> Optional[bool]:
+    """Roughly, whether a model would at least be 'tight' on this machine with no
+    other apps open, so closing apps (not a smaller model) is the fix."""
+    if model_memory_mb is None:
+        return None
+    t = thresholds or FitThresholds()
+    return total_mb - IDLE_SYSTEM_MB - model_memory_mb >= t.tight_mb
 
 
 def assess(lowest_free_mb: float, swap_growth_mb: Optional[float] = None,
-           thresholds: Optional[FitThresholds] = None, estimated: bool = False):
+           thresholds: Optional[FitThresholds] = None, estimated: bool = False,
+           close_apps: bool = False):
     """Return ``(verdict, reason)`` for the lowest free memory seen while a model ran
-    (or, with ``estimated``, the free memory a model is expected to leave)."""
+    (or, with ``estimated``, the free memory a model is expected to leave).
+
+    With ``close_apps``, a risky model is one that would fit if other apps
+    weren't using the memory, so the advice is to close apps rather than to
+    pick a smaller model.
+    """
     t = thresholds or FitThresholds()
+    advice = "close some apps to free memory." if close_apps else "prefer a smaller model."
     free = _mb(lowest_free_mb)
     if lowest_free_mb >= t.safe_mb:
         verdict = SAFE
@@ -78,7 +103,7 @@ def assess(lowest_free_mb: float, swap_growth_mb: Optional[float] = None,
     else:
         verdict = RISKY
         reason = (f"Would leave only about {free} free. " if estimated
-                  else f"Free memory fell to {free}. ") + "Your machine may slow down or swap; prefer a smaller model."
+                  else f"Free memory fell to {free}. ") + "Your machine may slow down or swap; " + advice
     # Say so when a model is right at a limit, so near-identical numbers with
     # different verdicts make sense.
     if verdict == RISKY and lowest_free_mb >= t.tight_mb * 0.9:
@@ -89,7 +114,7 @@ def assess(lowest_free_mb: float, swap_growth_mb: Optional[float] = None,
         if swap_growth_mb >= t.swap_mb:
             verdict = RISKY
             reason = (f"The system swapped {_mb(swap_growth_mb)} to disk while it ran and free memory "
-                      f"fell to {_mb(lowest_free_mb)}. Expect slowdowns; prefer a smaller model.")
+                      f"fell to {_mb(lowest_free_mb)}. Expect slowdowns; " + advice)
         elif verdict == SAFE:
             verdict = TIGHT
             reason = f"Leaves {_mb(lowest_free_mb)} free, but the system started swapping."
@@ -128,6 +153,9 @@ class FitReport:
     def recommendation(self) -> str:
         best = self.best()
         if best is None:
+            if any(r.verdict == RISKY and r.fits_when_idle for r in self.results):
+                return ("No model fits comfortably with what's open right now. "
+                        "Close some apps, or try a smaller model.")
             return "No model fits comfortably on this machine. Try a smaller or more quantized model."
         if best.verdict == SAFE:
             text = f"Recommended: {best.model} (the largest model that fits comfortably)."
@@ -177,6 +205,7 @@ class FitReport:
 
 def from_comparison(comparison, thresholds: Optional[FitThresholds] = None) -> FitReport:
     """Build a :class:`FitReport` from the rows of a :class:`Comparison`."""
+    total = psutil.virtual_memory().total / _MB
     results = []
     for row in comparison.rows():
         model, error = row["model"], row.get("error")
@@ -196,10 +225,11 @@ def from_comparison(comparison, thresholds: Optional[FitThresholds] = None) -> F
         if row.get("min_available_mb") is None:
             results.append(FitResult(verdict=FAILED, reason="No memory data (memory tracking was off).", **common))
             continue
-        verdict, reason = assess(row["min_available_mb"], row.get("swap_growth_mb"), thresholds)
-        results.append(FitResult(verdict=verdict, reason=reason, **common))
+        idle = fits_when_idle(row.get("model_size_mb"), total, thresholds)
+        verdict, reason = assess(row["min_available_mb"], row.get("swap_growth_mb"), thresholds, close_apps=bool(idle))
+        results.append(FitResult(verdict=verdict, reason=reason, fits_when_idle=idle, **common))
     t = thresholds or FitThresholds()
-    return FitReport(results, total_memory_mb=psutil.virtual_memory().total / _MB,
+    return FitReport(results, total_memory_mb=total,
                      notes=_swap_notes(comparison, t.swap_mb))
 
 
@@ -268,8 +298,9 @@ def estimate_fit(
         need = size * overhead
         is_loaded = any(_same(entry["name"], m) for m in loaded)
         after = available if is_loaded else available - need  # a loaded model already uses its memory
+        idle = fits_when_idle(need, total, thresholds)
         common = dict(model=entry["name"], estimated=True, model_memory_mb=need,
-                      free_before_mb=available, lowest_free_mb=max(after, 0))
+                      free_before_mb=available, lowest_free_mb=max(after, 0), fits_when_idle=idle)
         if need > total * 0.9:
             # Bigger than the machine (less what the system itself needs): no amount
             # of closing apps makes room.
@@ -282,9 +313,11 @@ def estimate_fit(
             # apps' memory to disk: it loads, at a cost.
             results.append(FitResult(verdict=RISKY, **common, reason=(
                 f"Needs about {_mb(need)} but only {_mb(available)} is free: loading it would push "
-                "other apps to swap. Close some apps first, or prefer a smaller model.")))
+                "other apps to swap. "
+                + ("Close some apps first." if idle
+                   else "Prefer a smaller model: even with other apps closed, it would leave little free."))))
             continue
-        verdict, reason = assess(after, None, thresholds, estimated=True)
+        verdict, reason = assess(after, None, thresholds, estimated=True, close_apps=bool(idle))
         if is_loaded:
             reason = "Already loaded. " + reason
         results.append(FitResult(verdict=verdict, reason=reason, **common))

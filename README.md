@@ -448,7 +448,7 @@ Verdicts are based on the lowest free memory while the model ran (or the estimat
 | ❌ risky | Under 1 GB free, or the system swapped 256 MB or more to disk (or, for estimates, it needs more than is free right now, so loading it would push other apps to swap) |
 | ⛔ won't fit | Needs more memory than this machine has, or the engine refused to load it |
 
-Free memory depends on what else is open, so results reflect your machine as it is when you measure. Adjust the levels with `FitThresholds`, e.g. `result.fit_report(FitThresholds(safe_mb=4096, tight_mb=2048))`. Each `FitResult` (in `report.results`) has the numbers, `report.safe_models()` lists the models that fit comfortably, `report.best()` is the largest of them (bigger models are usually more capable) and `report.fastest()` the fastest.
+Free memory depends on what else is open, so results reflect your machine as it is when you measure. When a model is risky only because other apps are using the memory (it would fit on this machine with them closed), the advice says to close some apps rather than to pick a smaller model. Adjust the levels with `FitThresholds`, e.g. `result.fit_report(FitThresholds(safe_mb=4096, tight_mb=2048))`. Each `FitResult` (in `report.results`) has the numbers, `report.safe_models()` lists the models that fit comfortably, `report.best()` is the largest of them (bigger models are usually more capable) and `report.fastest()` the fastest.
 
 See [`examples/examples_llm_inference.py`](examples/examples_llm_inference.py) for a full example.
 

@@ -5,7 +5,7 @@ from smartprofiler.llm import FitThresholds, OllamaBackend, compare_models, esti
 from smartprofiler.llm.backends import LLMBackend
 from smartprofiler.llm.compare import COLUMNS, Comparison, ModelResult
 from smartprofiler.llm.fit import (FAILED, NOT_INSTALLED, RISKY, SAFE, TIGHT, WONT_FIT, FitReport, FitResult,
-                                   _mb, assess, from_comparison)
+                                   _mb, assess, fits_when_idle, from_comparison)
 
 MB = 1024 * 1024
 GB = 1024
@@ -328,6 +328,86 @@ class TestFormatting(unittest.TestCase):
     def test_report_with_only_failures_keeps_why_column(self):
         report = FitReport([FitResult("a", FAILED, "Not measured: boom")], total_memory_mb=8192)
         self.assertIn("Not measured: boom", report.table())
+
+
+class TestAdvice(unittest.TestCase):
+    """Close some apps, or use a smaller model? It depends on whether the model
+    would fit on this machine with nothing else open."""
+
+    def estimate(self, models=None, available=4096, total=8192):
+        with patch("smartprofiler.llm.fit.psutil.virtual_memory", return_value=fake_vm(total, available)):
+            return estimate_fit(models, backend_factory=lambda m: InstalledBackend(m, INSTALLED))
+
+    def measured(self, total, **row):
+        with patch("smartprofiler.llm.fit.psutil.virtual_memory", return_value=fake_vm(total, 0)):
+            return from_comparison(comparison(dict(model="m", tokens_per_sec=30.0, **row))).results[0]
+
+    def test_fits_when_idle(self):
+        # 8 GB machine, ~3 GB for the system: up to ~4 GB of model leaves the 1 GB 'tight' needs.
+        self.assertTrue(fits_when_idle(2423, 8192))
+        self.assertTrue(fits_when_idle(4096, 8192))
+        self.assertFalse(fits_when_idle(4097, 8192))
+        self.assertFalse(fits_when_idle(5640, 8192))
+        self.assertTrue(fits_when_idle(5640, 16384))
+        self.assertFalse(fits_when_idle(4096, 8192, FitThresholds(tight_mb=2048)))
+        self.assertIsNone(fits_when_idle(None, 8192))
+
+    def test_assess_advice(self):
+        self.assertIn("prefer a smaller model.", assess(500)[1])
+        self.assertIn("close some apps to free memory.", assess(500, close_apps=True)[1])
+        self.assertNotIn("smaller", assess(500, close_apps=True)[1])
+        self.assertIn("Expect slowdowns; close some apps", assess(3000, 512, close_apps=True)[1])
+        self.assertIn("Expect slowdowns; prefer a smaller model", assess(3000, 512)[1])
+
+    def test_busy_8gb_mac(self):
+        # The run that prompted this: 2.31 GB free on an 8 GB Mac, every model risky.
+        # (This fixture's llama3.2 needs ~2.37 GB; give it the same ~50 MB to spare.)
+        report = self.estimate(["llama3.2:1b", "llama3.2"], available=2475, total=8192)
+        self.assertEqual([r.verdict for r in report.results], [RISKY, RISKY])
+        for r in report.results:
+            self.assertTrue(r.fits_when_idle)
+            self.assertIn("close some apps to free memory", r.reason)
+            self.assertNotIn("smaller model", r.reason)
+        self.assertEqual(report.recommendation(),
+                         "No model fits comfortably with what's open right now. "
+                         "Close some apps, or try a smaller model.")
+
+    def test_too_big_for_this_machine_even_when_idle(self):
+        # 8b needs ~5.5 GB: with 6 GB free it would leave ~400 MB, and closing
+        # apps can't make an 8 GB machine much roomier.
+        report = self.estimate(["llama3.1:8b"], available=6000, total=8192)
+        r = report.results[0]
+        self.assertEqual(r.verdict, RISKY)
+        self.assertFalse(r.fits_when_idle)
+        self.assertIn("prefer a smaller model", r.reason)
+        self.assertEqual(report.recommendation(),
+                         "No model fits comfortably on this machine. Try a smaller or more quantized model.")
+
+    def test_short_of_free_memory_wording(self):
+        fits = self.estimate(["llama3.2"], available=1618, total=8192).results[0]
+        self.assertIn("would push other apps to swap. Close some apps first.", fits.reason)
+        self.assertNotIn("smaller", fits.reason)
+        too_big = self.estimate(["llama3.1:8b"], available=4096, total=8192).results[0]
+        self.assertEqual(too_big.verdict, RISKY)
+        self.assertIn("Prefer a smaller model: even with other apps closed", too_big.reason)
+
+    def test_measured_advice(self):
+        # llama3.2 on the 8 GB Mac: free memory fell to 716 MB, but the model is 2.4 GB.
+        busy = self.measured(8192, model_size_mb=2442, min_available_mb=716)
+        self.assertEqual(busy.verdict, RISKY)
+        self.assertTrue(busy.fits_when_idle)
+        self.assertIn("close some apps to free memory", busy.reason)
+        big = self.measured(8192, model_size_mb=5640, min_available_mb=300)
+        self.assertFalse(big.fits_when_idle)
+        self.assertIn("prefer a smaller model", big.reason)
+        unknown = self.measured(8192, min_available_mb=300)
+        self.assertIsNone(unknown.fits_when_idle)
+        self.assertIn("prefer a smaller model", unknown.reason)
+
+    def test_a_fitting_model_still_wins(self):
+        # The 'close apps' message is only for when nothing fits.
+        report = self.estimate(["llama3.2:1b", "llama3.2"], available=3700, total=8192)
+        self.assertTrue(report.recommendation().startswith("Recommended: llama3.2:1b"))
 
 
 if __name__ == "__main__":
