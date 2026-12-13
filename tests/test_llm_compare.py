@@ -164,17 +164,23 @@ class TestCompareModels(unittest.TestCase):
 
 class TestMemorySampler(unittest.TestCase):
     def test_measures_a_growing_process(self):
-        script = ("import time\nblocks=[]\nfor _ in range(6):\n"
-                  "    blocks.append(bytearray(20*1024*1024)); time.sleep(0.05)\ntime.sleep(5)")
-        child = subprocess.Popen([sys.executable, "-c", script])
+        # The child grows to ~120 MB of non-zero data (macOS can compress zero
+        # pages), then says so; sampling covers the growth and waits for that,
+        # rather than a fixed time that slow CI machines can overrun.
+        script = ("import sys, time\nblocks=[]\nfor _ in range(6):\n"
+                  "    blocks.append(bytearray(b'x' * (20*1024*1024))); time.sleep(0.05)\n"
+                  "print('ready', flush=True)\ntime.sleep(30)")
+        child = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
         try:
             proc = psutil.Process(child.pid)
             sampler = MemorySampler(lambda: [proc], interval=0.02).start()
-            time.sleep(0.6)
+            self.assertEqual(child.stdout.readline().strip(), "ready")
+            time.sleep(0.2)
             metrics = sampler.stop()
         finally:
             child.kill()
             child.wait()
+            child.stdout.close()
         self.assertGreater(metrics["peak_rss_mb"], 100)  # ~120 MB allocated
         self.assertGreaterEqual(metrics["peak_rss_mb"], metrics["rss_mb"] - 1e-6)
         self.assertGreater(metrics["min_available_mb"], 0)
