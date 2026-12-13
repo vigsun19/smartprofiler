@@ -35,7 +35,16 @@ class TestAssess(unittest.TestCase):
 
     def test_reasons_mention_the_number(self):
         self.assertIn("240 MB", assess(240)[1])
-        self.assertIn("1.5 GB", assess(1536)[1])
+        self.assertIn("1.50 GB", assess(1536)[1])
+
+    def test_says_when_just_under_a_limit(self):
+        self.assertIn("Just under the 1.00 GB needed for 'tight'", assess(1000)[1])
+        self.assertIn("Just under the 2.00 GB needed for 'safe'", assess(2000)[1])
+        self.assertNotIn("Just under", assess(500)[1])    # clearly risky
+        self.assertNotIn("Just under", assess(1500)[1])   # clearly tight
+        self.assertNotIn("Just under", assess(4096)[1])   # safe
+        t = FitThresholds(safe_mb=8000, tight_mb=4000)
+        self.assertIn("Just under the 3.91 GB needed for 'tight'", assess(3900, thresholds=t)[1])
 
     def test_heavy_swapping_is_risky_even_with_free_memory(self):
         verdict, reason = assess(4096, swap_growth_mb=512)
@@ -179,7 +188,7 @@ class TestEstimateFit(unittest.TestCase):
         # 8b ~5640 -> negative (won't fit); 70b is bigger than the machine.
         self.assertEqual(verdicts, {"llama3.2:1b": SAFE, "llama3.2:latest": TIGHT,
                                     "llama3.1:8b": WONT_FIT, "llama3.1:70b": WONT_FIT})
-        self.assertIn("8.0 GB in total", report.results[3].reason)
+        self.assertIn("8.00 GB in total", report.results[3].reason)
         self.assertEqual(report.recommendation(),
                          "Recommended: llama3.2:1b (the largest model that fits comfortably).")
 
@@ -193,7 +202,7 @@ class TestEstimateFit(unittest.TestCase):
     def test_measured_wording_is_about_the_past(self):
         self.assertIn("fell to 240 MB", assess(240)[1])
         self.assertIn("Would leave only about 240 MB", assess(240, estimated=True)[1])
-        self.assertIn("Should leave about 3.0 GB", assess(3072, estimated=True)[1])
+        self.assertIn("Should leave about 3.00 GB", assess(3072, estimated=True)[1])
 
     def test_estimate_math(self):
         r = self.estimate(["llama3.2:1b"]).results[0]
@@ -280,12 +289,23 @@ class TestFormatting(unittest.TestCase):
     def test_mb(self):
         self.assertEqual(_mb(None), "-")
         self.assertEqual(_mb(240), "240 MB")
-        self.assertEqual(_mb(1024), "1.0 GB")
-        self.assertEqual(_mb(2442), "2.4 GB")
+        self.assertEqual(_mb(999), "999 MB")
+        self.assertEqual(_mb(999.6), "0.98 GB")   # never "1000 MB" next to "1.0 GB"
+        self.assertEqual(_mb(1000), "0.98 GB")
+        self.assertEqual(_mb(1024), "1.00 GB")
+        self.assertEqual(_mb(1030), "1.01 GB")
+        self.assertEqual(_mb(2442), "2.38 GB")
+        self.assertEqual(_mb(16 * 1024), "16.0 GB")
+
+    def test_values_either_side_of_a_limit_look_different(self):
+        below, above = assess(1000, estimated=True), assess(1030, estimated=True)
+        self.assertEqual((below[0], above[0]), (RISKY, TIGHT))
+        self.assertIn("0.98 GB", below[1])
+        self.assertIn("1.01 GB", above[1])
 
     def test_empty_report(self):
         report = FitReport([], total_memory_mb=8192)
-        self.assertIn("8.0 GB", str(report))
+        self.assertIn("8.00 GB", str(report))
 
     def test_report_with_only_failures_keeps_why_column(self):
         report = FitReport([FitResult("a", FAILED, "Not measured: boom")], total_memory_mb=8192)

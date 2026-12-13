@@ -373,12 +373,12 @@ print(result.fit_report())
 Illustrative output (the two llama3.2 rows use figures from a real run on an Apple Silicon laptop):
 
 ```
-Will it fit? This machine has 8.0 GB of memory (measured while each model ran).
+Will it fit? This machine has 8.00 GB of memory (measured while each model ran).
 
 | Model       | Verdict      | Model memory | Lowest free | Tokens/s | Why                                                                         |
 |-------------|--------------|--------------|-------------|----------|-----------------------------------------------------------------------------|
-| llama3.2    | ❌ risky     | 2.4 GB       | 932 MB      | 38.4     | Free memory fell to 932 MB. Your machine may slow down or swap; prefer ...  |
-| llama3.2:1b | ⚠️ tight     | 1.4 GB       | 1.4 GB      | 62.7     | Runs, but leaves only 1.4 GB free. Close other apps for the best ...        |
+| llama3.2    | ❌ risky     | 2.38 GB      | 932 MB      | 38.4     | Free memory fell to 932 MB. Your machine may slow down or swap; prefer ...  |
+| llama3.2:1b | ⚠️ tight     | 1.41 GB      | 1.42 GB     | 62.7     | Runs, but leaves only 1.42 GB free. Close other apps for the best ...       |
 | llama3.1:8b | ⛔ won't fit | -            | -           | -        | The engine could not load it: model requires more system memory ...        |
 
 Recommended: llama3.2:1b (it fits, but closing other apps helps).

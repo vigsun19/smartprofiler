@@ -79,6 +79,12 @@ def assess(lowest_free_mb: float, swap_growth_mb: Optional[float] = None,
         verdict = RISKY
         reason = (f"Would leave only about {free} free. " if estimated
                   else f"Free memory fell to {free}. ") + "Your machine may slow down or swap; prefer a smaller model."
+    # Say so when a model is right at a limit, so near-identical numbers with
+    # different verdicts make sense.
+    if verdict == RISKY and lowest_free_mb >= t.tight_mb * 0.9:
+        reason += f" (Just under the {_mb(t.tight_mb)} needed for 'tight'.)"
+    elif verdict == TIGHT and lowest_free_mb >= t.safe_mb * 0.9:
+        reason += f" (Just under the {_mb(t.safe_mb)} needed for 'safe'.)"
     if swap_growth_mb:
         if swap_growth_mb >= t.swap_mb:
             verdict = RISKY
@@ -283,11 +289,14 @@ def _is_not_found(error: str) -> bool:
 
 
 def _mb(value: Optional[float]) -> str:
+    """Format MB for people: MB below 1000, else GB with enough decimals that
+    values either side of a 1 GB or 2 GB limit don't look the same."""
     if value is None:
         return "-"
-    if value >= 1024:
-        return f"{value / 1024:.1f} GB"
-    return f"{value:.0f} MB"
+    if round(value) < 1000:  # 999.6 would otherwise print as "1000 MB"
+        return f"{value:.0f} MB"
+    gb = value / 1024
+    return f"{gb:.2f} GB" if gb < 10 else f"{gb:.1f} GB"
 
 
 def _width(text: str) -> int:
