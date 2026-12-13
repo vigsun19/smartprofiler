@@ -57,7 +57,7 @@ For the general profilers alone, `pip install smartprofiler` is enough.
 - Dependencies: matplotlib, numpy, requests, psutil
 - LLM profiling: a running [Ollama](https://ollama.com) server with at least one model pulled (e.g. `ollama pull llama3.2`)
 
-## What's New (unreleased)
+## What's New in 1.4.0
 
 - **Will it fit?** For each model, how much memory it leaves free on this machine, and whether that's safe. See [Will it fit?](#will-it-fit).
 - **Command line**: `smartprofiler fit` and `smartprofiler compare`, no code needed. See [From the command line](#from-the-command-line).
@@ -223,7 +223,7 @@ Verdicts are based on the lowest free memory while the model ran (or the estimat
 
 Free memory depends on what else is open, so results reflect your machine as it is when you measure. When a model is risky only because other apps are using the memory (it would fit on this machine with them closed), the advice says to close some apps rather than to pick a smaller model. Adjust the levels with `FitThresholds`, e.g. `result.fit_report(FitThresholds(safe_mb=4096, tight_mb=2048))`. Each `FitResult` (in `report.results`) has the numbers, `report.safe_models()` lists the models that fit comfortably, `report.best()` is the largest of them (bigger models are usually more capable) and `report.fastest()` the fastest.
 
-See [`examples/examples_llm_inference.py`](examples/examples_llm_inference.py) for a full example.
+See [`examples/examples_llm_inference.py`](https://github.com/vigsun19/smartprofiler/blob/main/examples/examples_llm_inference.py) for a full example.
 
 ## General Python profiling
 
@@ -487,7 +487,7 @@ The following individuals have contributed to SmartProfiler:
 
 Vignesh Sundaram (GitHub: vigsun19)
 
-See the [CONTRIBUTORS.md](./CONTRIBUTORS.md) file for a list of contributors and their contributions.
+See the [CONTRIBUTORS.md](https://github.com/vigsun19/smartprofiler/blob/main/CONTRIBUTORS.md) file for a list of contributors and their contributions.
 
 ### How to Contribute
 
