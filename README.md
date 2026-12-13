@@ -18,6 +18,7 @@
 - **Block and Line Profiling**: Profile specific code blocks or individual lines using context managers.
 - **Visualization**: Generate a single PNG file with subplots for each metric, showing normalized values and raw data for easy comparison.
 - **Customizable Metrics**: Configure which metrics to profile (e.g., write_bytes for disk, bytes_sent for network).
+- **Local LLM Inference Profiling**: Measure latency, time to first token and tokens/sec for models running locally (Ollama), without prompts or outputs leaving your machine.
 - **Logging Support**: Detailed logs of profiling stats with customizable log levels (e.g., INFO, DEBUG) or the ability to disable logging entirely.
 
 ## Installation
@@ -262,6 +263,52 @@ for t in threads:
 cpu_profiler.summarize_stats()
     
 ```
+
+### 4. Local LLM Inference Profiling
+
+`smartprofiler.llm` profiles models running on your own machine. Version 1 supports [Ollama](https://ollama.com); llama.cpp and MLX backends are planned.
+
+```bash
+pip install "smartprofiler[llm]"
+```
+
+For each call it records:
+
+| Metric | Meaning |
+|---|---|
+| `wall_time_s` | Total time for the call, measured by the client |
+| `ttft_s` | Time to first token (thinking output from reasoning models counts too) |
+| `prompt_tokens`, `completion_tokens` | Token counts reported by the engine |
+| `tokens_per_sec` | Decode throughput (completion tokens / generation time) |
+| `prompt_tokens_per_sec` | Prompt processing throughput |
+| `load_time_s` | Time spent loading the model, which shows cold starts |
+
+```python
+from smartprofiler.llm import LLMProfiler, OllamaBackend
+
+profiler = LLMProfiler(OllamaBackend(model="llama3.2"))
+
+# One call
+answer = profiler.generate("What is 2 + 2?")
+
+# Group calls under a label
+with profiler.profile_block("rag: answer"):
+    reply = profiler.chat([{"role": "user", "content": "Summarize this document..."}])
+
+# Stream output while time to first token is measured
+for text in profiler.stream_generate("Write a haiku about profilers."):
+    print(text, end="", flush=True)
+
+print(profiler.summary())
+# {'calls': 3, 'completed': 3, 'wall_time_s': {'p50': ..., 'p95': ..., 'p99': ...},
+#  'ttft_s': {...}, 'tokens_per_sec_mean': ..., 'completion_tokens_total': ..., ...}
+```
+
+`profile_function` and `profile_line` work as they do for the other profilers, and the stats work with `plot_profiling_stats`, e.g. `metrics={'LLMProfiler': 'tokens_per_sec'}`.
+
+**Privacy.** Only numbers are recorded: prompts and outputs are never stored in the stats or written to logs. `OllamaBackend` refuses any host other than this machine unless you pass `allow_remote=True`, and ignores proxy environment variables so requests to localhost cannot be routed elsewhere.
+
+See [`examples/examples_llm_inference.py`](examples/examples_llm_inference.py) for a full example.
 
 ## Contributing to SmartProfiler
 
