@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+import psutil
+
 from .backends import LLMBackend, LLMBackendError, OllamaBackend
 from .profiler import LLMProfiler
 
@@ -21,7 +23,9 @@ COLUMNS = [
     ("model_size_mb", "Model mem (MB)", "{:.0f}"),
     ("model_vram_mb", "GPU mem (MB)", "{:.0f}"),
     ("peak_rss_mb", "Peak RSS (MB)", "{:.0f}"),
+    ("free_before_mb", "Free before (MB)", "{:.0f}"),
     ("min_available_mb", "Min free (MB)", "{:.0f}"),
+    ("swap_growth_mb", "Swap + (MB)", "{:.0f}"),
     ("calls", "Calls", "{}"),
     ("error", "Error", "{}"),
 ]
@@ -42,6 +46,7 @@ class ModelResult:
     model: str
     profiler: Optional[LLMProfiler] = None
     error: Optional[str] = None
+    free_before_mb: Optional[float] = None
     row: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -75,6 +80,11 @@ class Comparison:
     def to_json(self, path: str) -> None:
         with open(path, "w", encoding="utf-8") as f:
             json.dump(self.rows(), f, indent=2)
+
+    def fit_report(self, thresholds=None):
+        """Will each model fit on this machine? See :mod:`smartprofiler.llm.fit`."""
+        from .fit import from_comparison
+        return from_comparison(self, thresholds)
 
     def plot(self, output_dir: str = ".", output_file: str = "model_comparison.png") -> Optional[str]:
         """Save a bar chart per metric, one bar per model. Returns the file path."""
@@ -174,6 +184,8 @@ def compare_models(
                     backend.unload(loaded)
             profiler = LLMProfiler(backend, track_memory=track_memory, **profiler_kwargs)
             result.profiler = profiler
+            # Free memory with this model not yet loaded: the starting point for its fit verdict.
+            result.free_before_mb = psutil.virtual_memory().available / (1024 * 1024)
             if warmup:
                 say(f"[{i}/{len(models)}] {model}: loading")
                 profiler.generate(prompts[0], label="warmup", options=options)
@@ -201,6 +213,7 @@ def _row(result: ModelResult, warmup: bool) -> Dict[str, Any]:
     row: Dict[str, Any] = {key: None for key, _, _ in COLUMNS}
     row["model"] = result.model
     row["error"] = result.error
+    row["free_before_mb"] = result.free_before_mb
     profiler = result.profiler
     if profiler is None:
         return row
@@ -216,6 +229,7 @@ def _row(result: ModelResult, warmup: bool) -> Dict[str, Any]:
         "model_vram_mb": overall["model_vram_mb"],
         "peak_rss_mb": overall["peak_rss_mb"],
         "min_available_mb": overall["min_available_mb"],
+        "swap_growth_mb": overall["swap_growth_mb"],
         "calls": measured["completed"],
     })
     if warmup:

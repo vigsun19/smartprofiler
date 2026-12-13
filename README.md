@@ -11,7 +11,7 @@
 - **Flexible Profiling**: Use decorators or context managers to profile at the function, block, or line level with minimal setup.
 - **Lightweight**: Designed to introduce minimal performance overhead while providing accurate profiling data.
 - **Detailed Logging**: Integration with Python's logging framework for real-time insights into your code's performance.
-- **Private LLM Profiling**: Measure and compare local models without prompts or outputs leaving your machine.
+- **Private LLM Profiling**: Measure and compare local models without prompts or outputs leaving your machine, and find out which models your machine can comfortably run.
 
 ## Features
 
@@ -300,6 +300,7 @@ For each call it records:
 | `model_size_mb`, `model_vram_mb` | The model's memory, and how much of it is in GPU memory, as reported by Ollama |
 | `peak_rss_mb`, `rss_mb` | Peak and final resident memory of the Ollama processes during the call |
 | `min_available_mb` | Lowest free system memory during the call: the headroom left for everything else |
+| `swap_growth_mb` | How much the system's swap use grew during the call, a sign memory ran short |
 
 Memory is sampled in a background thread (every 50 ms by default) and adds no measurable time to the calls. Turn it off with `LLMProfiler(..., track_memory=False)`.
 
@@ -358,6 +359,50 @@ Example output on an Apple Silicon laptop:
 The 1B model generates about 60% faster and needs about 1 GB less memory. "Min free" shows how much memory the rest of the system had left while each model ran.
 
 Each model starts cold: models already loaded are unloaded first, a warm-up call measures the load time, and the speed and latency figures come from the calls after it. Unloading also affects models other apps are using, which reload on their next request. Pass `unload_between=False` to leave loaded models alone. A model that fails (for example, one that isn't installed) gets its error in the table, and the run carries on.
+
+#### Will it fit?
+
+A model that runs isn't always a model you should run: if it leaves your machine short of memory, everything else slows down. SmartProfiler tells you, for each model, how much memory it leaves free on *this* machine, and whether that's safe.
+
+After a comparison, ask for a fit report:
+
+```python
+print(result.fit_report())
+```
+
+Illustrative output (the two llama3.2 rows use figures from a real run on an Apple Silicon laptop):
+
+```
+Will it fit? This machine has 8.0 GB of memory (measured while each model ran).
+
+| Model       | Verdict      | Model memory | Lowest free | Tokens/s | Why                                                                         |
+|-------------|--------------|--------------|-------------|----------|-----------------------------------------------------------------------------|
+| llama3.2    | ❌ risky     | 2.4 GB       | 932 MB      | 38.4     | Free memory fell to 932 MB. Your machine may slow down or swap; prefer ...  |
+| llama3.2:1b | ⚠️ tight     | 1.4 GB       | 1.4 GB      | 62.7     | Runs, but leaves only 1.4 GB free. Close other apps for the best ...        |
+| llama3.1:8b | ⛔ won't fit | -            | -           | -        | The engine could not load it: model requires more system memory ...        |
+
+Recommended: llama3.2:1b (it fits, but closing other apps helps).
+```
+
+To check before running anything, `estimate_fit()` looks at every installed model and estimates its memory from its download size (loaded models take about 1.2x their download size at the default context length):
+
+```python
+from smartprofiler.llm import estimate_fit
+
+print(estimate_fit())                    # every installed model
+print(estimate_fit(["llama3.1:8b"]))     # or just the ones you name
+```
+
+Verdicts are based on the lowest free memory while the model ran (or the estimate):
+
+| Verdict | Meaning |
+|---|---|
+| ✅ safe | At least 2 GB stays free |
+| ⚠️ tight | 1–2 GB stays free, or the system started swapping a little |
+| ❌ risky | Under 1 GB free, or the system swapped 256 MB or more to disk |
+| ⛔ won't fit | Needs more memory than is free, or the engine refused to load it |
+
+Free memory depends on what else is open, so results reflect your machine as it is when you measure. Adjust the levels with `FitThresholds`, e.g. `result.fit_report(FitThresholds(safe_mb=4096, tight_mb=2048))`. Each `FitResult` (in `report.results`) has the numbers, `report.safe_models()` lists the models that fit comfortably, `report.best()` is the largest of them (bigger models are usually more capable) and `report.fastest()` the fastest.
 
 See [`examples/examples_llm_inference.py`](examples/examples_llm_inference.py) for a full example.
 

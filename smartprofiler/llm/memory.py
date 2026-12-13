@@ -33,7 +33,8 @@ class MemorySampler:
     """Sample the total resident memory of a set of processes in a background thread.
 
     Also records the lowest system-wide available memory seen, i.e. how much
-    headroom was left for everything else while the model was running.
+    headroom was left for everything else while the model was running, and how
+    much the system's swap usage grew, the clearest sign it ran short.
 
     The process list is looked up again every ``rediscover_every`` samples,
     because an engine may start a new model process in the middle of a call
@@ -51,6 +52,8 @@ class MemorySampler:
         self.peak_rss = 0
         self.last_rss = 0
         self.min_available: Optional[int] = None
+        self.start_swap: Optional[int] = None
+        self.peak_swap: Optional[int] = None
         self.samples = 0
         self.saw_process = False
 
@@ -76,6 +79,8 @@ class MemorySampler:
             metrics["rss_mb"] = self.last_rss / _MB
         if self.min_available is not None:
             metrics["min_available_mb"] = self.min_available / _MB
+        if self.start_swap is not None and self.peak_swap is not None:
+            metrics["swap_growth_mb"] = max(0, self.peak_swap - self.start_swap) / _MB
         return metrics
 
     def _run(self):
@@ -108,4 +113,17 @@ class MemorySampler:
             self.peak_rss = max(self.peak_rss, total)
         available = psutil.virtual_memory().available
         self.min_available = available if self.min_available is None else min(self.min_available, available)
+        swap = _swap_used()
+        if swap is not None:
+            if self.start_swap is None:
+                self.start_swap = swap
+            self.peak_swap = swap if self.peak_swap is None else max(self.peak_swap, swap)
         self.samples += 1
+
+
+def _swap_used() -> Optional[int]:
+    """Bytes of swap in use, or None where the system won't say."""
+    try:
+        return psutil.swap_memory().used
+    except Exception:  # e.g. no permission, or swap not supported
+        return None

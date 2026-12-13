@@ -1,0 +1,284 @@
+import unittest
+from unittest.mock import MagicMock, patch
+
+from smartprofiler.llm import FitThresholds, OllamaBackend, compare_models, estimate_fit
+from smartprofiler.llm.backends import LLMBackend
+from smartprofiler.llm.compare import COLUMNS, Comparison, ModelResult
+from smartprofiler.llm.fit import (FAILED, NOT_INSTALLED, RISKY, SAFE, TIGHT, WONT_FIT, FitReport, FitResult,
+                                   _mb, assess, from_comparison)
+
+MB = 1024 * 1024
+GB = 1024
+
+
+def comparison(*rows):
+    results = []
+    for kw in rows:
+        row = {k: None for k, _, _ in COLUMNS}
+        row.update(kw)
+        results.append(ModelResult(kw["model"], row=row))
+    return Comparison(results)
+
+
+def fake_vm(total_mb, available_mb):
+    return MagicMock(total=total_mb * MB, available=available_mb * MB)
+
+
+class TestAssess(unittest.TestCase):
+    def test_levels(self):
+        self.assertEqual(assess(4096)[0], SAFE)
+        self.assertEqual(assess(2048)[0], SAFE)        # boundary is inclusive
+        self.assertEqual(assess(2047)[0], TIGHT)
+        self.assertEqual(assess(1024)[0], TIGHT)
+        self.assertEqual(assess(1023)[0], RISKY)
+        self.assertEqual(assess(240)[0], RISKY)          # the real 8 GB laptop case
+
+    def test_reasons_mention_the_number(self):
+        self.assertIn("240 MB", assess(240)[1])
+        self.assertIn("1.5 GB", assess(1536)[1])
+
+    def test_heavy_swapping_is_risky_even_with_free_memory(self):
+        verdict, reason = assess(4096, swap_growth_mb=512)
+        self.assertEqual(verdict, RISKY)
+        self.assertIn("swapped 512 MB", reason)
+
+    def test_light_swapping_downgrades_safe_to_tight(self):
+        self.assertEqual(assess(4096, swap_growth_mb=50)[0], TIGHT)
+        self.assertEqual(assess(500, swap_growth_mb=50)[0], RISKY)  # never upgrades
+
+    def test_no_swap_is_neutral(self):
+        self.assertEqual(assess(4096, swap_growth_mb=0)[0], SAFE)
+        self.assertEqual(assess(4096, swap_growth_mb=None)[0], SAFE)
+
+    def test_custom_thresholds(self):
+        t = FitThresholds(safe_mb=8000, tight_mb=4000, swap_mb=1000)
+        self.assertEqual(assess(5000, thresholds=t)[0], TIGHT)
+        self.assertEqual(assess(3000, thresholds=t)[0], RISKY)
+        self.assertEqual(assess(9000, swap_growth_mb=500, thresholds=t)[0], TIGHT)
+
+
+class TestFitFromComparison(unittest.TestCase):
+    def test_verdicts_and_recommendation(self):
+        c = comparison(
+            dict(model="big", tokens_per_sec=20.0, model_size_mb=6000, min_available_mb=300),
+            dict(model="mid", tokens_per_sec=38.0, model_size_mb=2400, min_available_mb=2500),
+            dict(model="small", tokens_per_sec=60.0, model_size_mb=1400, min_available_mb=3500),
+        )
+        report = c.fit_report()
+        verdicts = {r.model: r.verdict for r in report.results}
+        self.assertEqual(verdicts, {"big": RISKY, "mid": SAFE, "small": SAFE})
+        self.assertEqual(report.safe_models(), ["mid", "small"])
+        self.assertEqual(report.best().model, "mid")       # largest safe
+        self.assertEqual(report.fastest().model, "small")  # fastest safe
+        self.assertEqual(report.recommendation(),
+                         "Recommended: mid (the largest model that fits comfortably). Fastest: small (60 tokens/s).")
+
+    def test_no_fastest_line_when_it_is_the_same_model(self):
+        report = comparison(dict(model="only", tokens_per_sec=40.0, model_size_mb=1000,
+                                 min_available_mb=3000)).fit_report()
+        self.assertEqual(report.recommendation(), "Recommended: only (the largest model that fits comfortably).")
+
+    def test_prefers_tight_when_nothing_is_safe(self):
+        report = comparison(
+            dict(model="a", tokens_per_sec=50.0, min_available_mb=500),
+            dict(model="b", tokens_per_sec=30.0, min_available_mb=1200),
+        ).fit_report()
+        self.assertEqual(report.best().model, "b")
+        self.assertEqual(report.recommendation(), "Recommended: b (it fits, but closing other apps helps).")
+
+    def test_nothing_fits(self):
+        report = comparison(dict(model="a", min_available_mb=100)).fit_report()
+        self.assertIsNone(report.best())
+        self.assertIn("No model fits comfortably", report.recommendation())
+
+    def test_errors(self):
+        report = comparison(
+            dict(model="huge", error="model requires more system memory (5.6 GiB) than is available (3.1 GiB)"),
+            dict(model="typo", error="Ollama returned HTTP 404: model 'typo' not found"),
+            dict(model="down", error="Could not reach Ollama at http://localhost:11434. Is it running?"),
+            dict(model="untracked", tokens_per_sec=40.0),
+        ).fit_report()
+        verdicts = {r.model: r.verdict for r in report.results}
+        self.assertEqual(verdicts, {"huge": WONT_FIT, "typo": NOT_INSTALLED, "down": FAILED, "untracked": FAILED})
+        self.assertIsNone(report.best())
+
+    def test_failed_models_show_no_memory_figures(self):
+        report = comparison(dict(model="huge", error="out of memory", free_before_mb=9000,
+                                 min_available_mb=8900, swap_growth_mb=5)).fit_report()
+        r = report.results[0]
+        self.assertEqual((r.free_before_mb, r.lowest_free_mb, r.swap_growth_mb), (None, None, None))
+
+    def test_swap_from_comparison(self):
+        report = comparison(dict(model="a", min_available_mb=5000, swap_growth_mb=700)).fit_report()
+        self.assertEqual(report.results[0].verdict, RISKY)
+
+    def test_table_and_text(self):
+        report = comparison(
+            dict(model="llama3.2", tokens_per_sec=38.4, model_size_mb=2442, free_before_mb=3374, min_available_mb=240),
+            dict(model="llama3.2:1b", tokens_per_sec=62.7, model_size_mb=1448, min_available_mb=2600),
+        ).fit_report()
+        text = str(report)
+        self.assertIn("Will it fit?", text)
+        self.assertIn("measured while each model ran", text)
+        self.assertIn("❌ risky", text)
+        self.assertIn("✅ safe", text)
+        self.assertIn("240 MB", text)
+        self.assertIn("Recommended: llama3.2:1b", text)
+        self.assertNotIn("Swap", report.table())  # empty columns are dropped
+        lines = report.table().splitlines()
+        # every row lines up when emoji count as two columns
+        from smartprofiler.llm.fit import _width
+        self.assertEqual(len({_width(line) for line in lines}), 1)
+
+    def test_rows_are_plain_dicts(self):
+        rows = comparison(dict(model="a", min_available_mb=3000)).fit_report().rows()
+        self.assertEqual(rows[0]["verdict"], SAFE)
+        self.assertFalse(rows[0]["estimated"])
+
+
+class InstalledBackend(LLMBackend):
+    name = "fake"
+
+    def __init__(self, model, installed, loaded=()):
+        super().__init__(model)
+        self._installed, self._loaded = installed, list(loaded)
+
+    def generate(self, prompt, options=None):
+        return iter(())
+
+    def chat(self, messages, options=None):
+        return iter(())
+
+    def installed_models(self):
+        return self._installed
+
+    def loaded_models(self):
+        return self._loaded
+
+
+INSTALLED = [
+    {"name": "llama3.2:latest", "size_mb": 2019.0},
+    {"name": "llama3.2:1b", "size_mb": 1240.0},
+    {"name": "llama3.1:8b", "size_mb": 4700.0},
+    {"name": "llama3.1:70b", "size_mb": 40000.0},
+]
+
+
+class TestEstimateFit(unittest.TestCase):
+    def estimate(self, models=None, available=4096, total=8192, loaded=(), **kwargs):
+        with patch("smartprofiler.llm.fit.psutil.virtual_memory", return_value=fake_vm(total, available)):
+            return estimate_fit(models, backend_factory=lambda m: InstalledBackend(m, INSTALLED, loaded), **kwargs)
+
+    def test_all_installed_models_smallest_first(self):
+        report = self.estimate()
+        self.assertTrue(report.estimated)
+        self.assertEqual([r.model for r in report.results],
+                         ["llama3.2:1b", "llama3.2:latest", "llama3.1:8b", "llama3.1:70b"])
+        verdicts = {r.model: r.verdict for r in report.results}
+        # 4096 free: 1b needs ~1488 -> 2608 left (safe); 3b ~2423 -> 1673 (tight);
+        # 8b ~5640 -> negative (won't fit); 70b is bigger than the machine.
+        self.assertEqual(verdicts, {"llama3.2:1b": SAFE, "llama3.2:latest": TIGHT,
+                                    "llama3.1:8b": WONT_FIT, "llama3.1:70b": WONT_FIT})
+        self.assertIn("8.0 GB in total", report.results[3].reason)
+        self.assertEqual(report.recommendation(),
+                         "Recommended: llama3.2:1b (the largest model that fits comfortably).")
+
+    def test_estimate_math(self):
+        r = self.estimate(["llama3.2:1b"]).results[0]
+        self.assertAlmostEqual(r.model_memory_mb, 1240 * 1.2)
+        self.assertAlmostEqual(r.lowest_free_mb, 4096 - 1240 * 1.2)
+        r = self.estimate(["llama3.2:1b"], overhead=1.5).results[0]
+        self.assertAlmostEqual(r.model_memory_mb, 1860)
+
+    def test_names_without_tag_match_latest(self):
+        report = self.estimate(["llama3.2"])
+        self.assertEqual(report.results[0].model, "llama3.2:latest")
+
+    def test_not_installed(self):
+        r = self.estimate(["qwen3:4b"]).results[0]
+        self.assertEqual(r.verdict, NOT_INSTALLED)
+        self.assertIn("ollama pull qwen3:4b", r.reason)
+
+    def test_loaded_model_is_not_counted_twice(self):
+        r = self.estimate(["llama3.2"], available=2600, loaded=["llama3.2:latest"]).results[0]
+        self.assertEqual(r.verdict, SAFE)  # 2600 free already includes its memory being in use
+        self.assertIn("Already loaded", r.reason)
+
+    def test_note_about_other_loaded_models(self):
+        report = self.estimate(["llama3.2:1b"], loaded=["mistral:7b"])
+        self.assertTrue(any("mistral:7b is loaded" in n for n in report.notes))
+        self.assertIn("estimated from download sizes", str(report))
+
+    def test_unknown_size(self):
+        backend = InstalledBackend("x", [{"name": "x:latest", "size_mb": None}])
+        with patch("smartprofiler.llm.fit.psutil.virtual_memory", return_value=fake_vm(8192, 4096)):
+            r = estimate_fit(["x"], backend_factory=lambda m: backend).results[0]
+        self.assertEqual(r.verdict, FAILED)
+
+    def test_engine_not_running(self):
+        report = self.estimate(models=None)
+        empty = InstalledBackend("", [])
+        with patch("smartprofiler.llm.fit.psutil.virtual_memory", return_value=fake_vm(8192, 4096)):
+            report = estimate_fit(backend_factory=lambda m: empty)
+        self.assertEqual(report.results, [])
+        self.assertIn("No model fits", report.recommendation())
+
+
+class TestOllamaInstalledModels(unittest.TestCase):
+    def test_parses_api_tags(self):
+        session = MagicMock()
+        tags = MagicMock(status_code=200)
+        tags.json.return_value = {"models": [
+            {"name": "llama3.2:latest", "size": 2019 * MB,
+             "details": {"parameter_size": "3.2B", "quantization_level": "Q4_K_M"}},
+            {"model": "bare:1b"},
+        ]}
+        session.get.return_value = tags
+        models = OllamaBackend("x", session=session).installed_models()
+        self.assertEqual(session.get.call_args.args[0], "http://localhost:11434/api/tags")
+        self.assertEqual(models[0], {"name": "llama3.2:latest", "size_mb": 2019.0,
+                                     "parameter_size": "3.2B", "quantization": "Q4_K_M"})
+        self.assertEqual(models[1]["name"], "bare:1b")
+        self.assertIsNone(models[1]["size_mb"])
+
+    def test_unreachable(self):
+        session = MagicMock()
+        session.get.side_effect = OSError("refused")
+        self.assertEqual(OllamaBackend("x", session=session).installed_models(), [])
+
+    def test_bad_json(self):
+        session = MagicMock()
+        session.get.return_value = MagicMock(status_code=200)
+        session.get.return_value.json.return_value = ["not", "a", "dict"]
+        self.assertEqual(OllamaBackend("x", session=session).installed_models(), [])
+
+
+class TestCompareRecordsFitInputs(unittest.TestCase):
+    def test_free_before_and_swap_columns(self):
+        from tests.test_llm_compare import FakeBackend
+        result = compare_models(["small"], ["a"], progress=None,
+                                backend_factory=lambda m: FakeBackend(m, [], set()))
+        row = result.rows()[0]
+        self.assertGreater(row["free_before_mb"], 0)
+        self.assertIn("swap_growth_mb", row)
+        self.assertEqual(result.fit_report().results[0].model, "small")
+
+
+class TestFormatting(unittest.TestCase):
+    def test_mb(self):
+        self.assertEqual(_mb(None), "-")
+        self.assertEqual(_mb(240), "240 MB")
+        self.assertEqual(_mb(1024), "1.0 GB")
+        self.assertEqual(_mb(2442), "2.4 GB")
+
+    def test_empty_report(self):
+        report = FitReport([], total_memory_mb=8192)
+        self.assertIn("8.0 GB", str(report))
+
+    def test_report_with_only_failures_keeps_why_column(self):
+        report = FitReport([FitResult("a", FAILED, "Not measured: boom")], total_memory_mb=8192)
+        self.assertIn("Not measured: boom", report.table())
+
+
+if __name__ == "__main__":
+    unittest.main()

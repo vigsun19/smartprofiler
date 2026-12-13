@@ -25,9 +25,9 @@ METRICS = (
 
 #: Memory metrics (MB), recorded when ``track_memory`` is on and the backend
 #: supports them: peak and final resident memory of the engine's processes,
-#: lowest system memory available during the call, and the engine's own report
+#: lowest system memory available during the call, growth in swap use, and the engine's own report
 #: of the model's size and how much of it sits in GPU memory.
-MEMORY_METRICS = ("peak_rss_mb", "rss_mb", "min_available_mb", "model_size_mb", "model_vram_mb")
+MEMORY_METRICS = ("peak_rss_mb", "rss_mb", "min_available_mb", "swap_growth_mb", "model_size_mb", "model_vram_mb")
 
 
 class LLMProfiler(BaseProfiler):
@@ -233,6 +233,7 @@ class LLMProfiler(BaseProfiler):
             "model_vram_mb": peak("model_vram_mb"),
             "min_available_mb": min((m["min_available_mb"] for m in all_metrics
                                      if "min_available_mb" in m), default=None),
+            "swap_growth_mb": peak("swap_growth_mb"),
         }
 
 

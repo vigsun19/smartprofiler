@@ -94,6 +94,14 @@ class LLMBackend(ABC):
         """Return the names of models the engine currently has loaded."""
         return []
 
+    def installed_models(self) -> List[Dict[str, Any]]:
+        """Return the models available to the engine.
+
+        Each entry has ``name`` and, where known, ``size_mb`` (download size),
+        ``parameter_size`` and ``quantization``.
+        """
+        return []
+
     def unload(self, model: Optional[str] = None) -> None:
         """Ask the engine to unload ``model`` (default: this backend's model)."""
 
@@ -163,6 +171,21 @@ class OllamaBackend(LLMBackend):
     def loaded_models(self) -> List[str]:
         return [e.get("name") or e.get("model") for e in self._ps() if e.get("name") or e.get("model")]
 
+    def installed_models(self) -> List[Dict[str, Any]]:
+        models = []
+        for entry in self._get_json("/api/tags").get("models") or []:
+            name = entry.get("name") or entry.get("model")
+            if not name:
+                continue
+            details = entry.get("details") or {}
+            models.append({
+                "name": name,
+                "size_mb": entry["size"] / (1024 * 1024) if entry.get("size") is not None else None,
+                "parameter_size": details.get("parameter_size"),
+                "quantization": details.get("quantization_level"),
+            })
+        return models
+
     def unload(self, model: Optional[str] = None) -> None:
         response = self._session.post(
             self.host + "/api/generate",
@@ -173,13 +196,18 @@ class OllamaBackend(LLMBackend):
             raise LLMBackendError(f"Ollama could not unload {model or self.model!r}: {_error_text(response)}")
 
     def _ps(self) -> List[Dict[str, Any]]:
+        return self._get_json("/api/ps").get("models") or []
+
+    def _get_json(self, path: str) -> Dict[str, Any]:
+        """GET a JSON endpoint; an empty dict if Ollama can't be reached or answers badly."""
         try:
-            response = self._session.get(self.host + "/api/ps", timeout=self.timeout)
+            response = self._session.get(self.host + path, timeout=self.timeout)
             if response.status_code >= 400:
-                return []
-            return response.json().get("models") or []
+                return {}
+            data = response.json()
+            return data if isinstance(data, dict) else {}
         except (OSError, ValueError):  # requests' errors are OSErrors too
-            return []
+            return {}
 
     def generate(self, prompt: str, options: Optional[Dict[str, Any]] = None) -> Iterator[Chunk]:
         payload = {"model": self.model, "prompt": prompt}

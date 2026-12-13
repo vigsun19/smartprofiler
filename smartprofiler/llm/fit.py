@@ -1,0 +1,294 @@
+"""Will it fit? Memory verdicts for running local models on this machine.
+
+Two ways to get a :class:`FitReport`:
+
+* :meth:`Comparison.fit_report` after :func:`compare_models`: verdicts from
+  what was measured while each model ran.
+* :func:`estimate_fit`: a quick check of installed models without running
+  them, from their download size. Useful before trying a model that may be
+  too big for the machine.
+"""
+import re
+from dataclasses import asdict, dataclass, field
+from typing import Any, Callable, Dict, List, Optional
+
+import psutil
+
+from .backends import LLMBackend, OllamaBackend
+
+SAFE = "safe"
+TIGHT = "tight"
+RISKY = "risky"
+WONT_FIT = "won't fit"
+NOT_INSTALLED = "not installed"
+FAILED = "failed"
+
+_ICONS = {SAFE: "✅", TIGHT: "⚠️", RISKY: "❌", WONT_FIT: "⛔", NOT_INSTALLED: "·", FAILED: "·"}
+_RANK = {SAFE: 0, TIGHT: 1, RISKY: 2, WONT_FIT: 3}
+
+#: Measured on Apple Silicon with Ollama: loaded models took about 1.2x their
+#: download size (2019 -> 2442 MB and 1240 -> 1448 MB) at the default context
+#: length. Longer contexts need more.
+DEFAULT_OVERHEAD = 1.2
+
+_MB = 1024 * 1024
+
+
+@dataclass
+class FitThresholds:
+    """Free memory, in MB, that decides each verdict.
+
+    A model is *safe* if free memory stayed at or above ``safe_mb``, *tight*
+    at or above ``tight_mb``, and *risky* below that. Swap growth of
+    ``swap_mb`` or more while the model ran makes it risky too, because the
+    system was already moving memory to disk.
+    """
+    safe_mb: float = 2048
+    tight_mb: float = 1024
+    swap_mb: float = 256
+
+
+@dataclass
+class FitResult:
+    """The verdict for one model."""
+    model: str
+    verdict: str
+    reason: str
+    estimated: bool = False
+    model_memory_mb: Optional[float] = None
+    free_before_mb: Optional[float] = None
+    lowest_free_mb: Optional[float] = None
+    swap_growth_mb: Optional[float] = None
+    tokens_per_sec: Optional[float] = None
+
+
+def assess(lowest_free_mb: float, swap_growth_mb: Optional[float] = None,
+           thresholds: Optional[FitThresholds] = None):
+    """Return ``(verdict, reason)`` for the lowest free memory seen while a model ran."""
+    t = thresholds or FitThresholds()
+    if lowest_free_mb >= t.safe_mb:
+        verdict, reason = SAFE, f"Leaves {_mb(lowest_free_mb)} free."
+    elif lowest_free_mb >= t.tight_mb:
+        verdict, reason = TIGHT, (f"Runs, but leaves only {_mb(lowest_free_mb)} free. "
+                                  "Close other apps for the best performance.")
+    else:
+        verdict, reason = RISKY, (f"Free memory fell to {_mb(lowest_free_mb)}. Your machine may "
+                                  "slow down or swap; prefer a smaller model.")
+    if swap_growth_mb:
+        if swap_growth_mb >= t.swap_mb:
+            verdict = RISKY
+            reason = (f"The system swapped {_mb(swap_growth_mb)} to disk while it ran and free memory "
+                      f"fell to {_mb(lowest_free_mb)}. Expect slowdowns; prefer a smaller model.")
+        elif verdict == SAFE:
+            verdict = TIGHT
+            reason = f"Leaves {_mb(lowest_free_mb)} free, but the system started swapping."
+    return verdict, reason
+
+
+@dataclass
+class FitReport:
+    """Verdicts for a set of models on this machine."""
+    results: List[FitResult]
+    total_memory_mb: float
+    estimated: bool = False
+    notes: List[str] = field(default_factory=list)
+
+    def safe_models(self) -> List[str]:
+        """Models that leave comfortable headroom."""
+        return [r.model for r in self.results if r.verdict == SAFE]
+
+    def best(self) -> Optional[FitResult]:
+        """The model to recommend: the largest safe one (bigger models are usually more
+        capable), else the largest tight one."""
+        for level in (SAFE, TIGHT):
+            candidates = [r for r in self.results if r.verdict == level]
+            if candidates:
+                return max(candidates, key=lambda r: (r.model_memory_mb or 0, r.tokens_per_sec or 0))
+        return None
+
+    def fastest(self) -> Optional[FitResult]:
+        """The fastest model among those that fit comfortably (or, failing that, tightly)."""
+        for level in (SAFE, TIGHT):
+            candidates = [r for r in self.results if r.verdict == level and r.tokens_per_sec is not None]
+            if candidates:
+                return max(candidates, key=lambda r: r.tokens_per_sec)
+        return None
+
+    def recommendation(self) -> str:
+        best = self.best()
+        if best is None:
+            return "No model fits comfortably on this machine. Try a smaller or more quantized model."
+        if best.verdict == SAFE:
+            text = f"Recommended: {best.model} (the largest model that fits comfortably)."
+        else:
+            text = f"Recommended: {best.model} (it fits, but closing other apps helps)."
+        fastest = self.fastest()
+        if fastest is not None and fastest.model != best.model and fastest.verdict == best.verdict:
+            text += f" Fastest: {fastest.model} ({fastest.tokens_per_sec:.0f} tokens/s)."
+        return text
+
+    def rows(self) -> List[Dict[str, Any]]:
+        return [asdict(r) for r in self.results]
+
+    def table(self) -> str:
+        """A Markdown table, readable as plain text too."""
+        free_col = "Free after load (est.)" if self.estimated else "Lowest free"
+        headers = ["Model", "Verdict", "Model memory" + (" (est.)" if self.estimated else ""),
+                   "Free before", free_col, "Swap", "Tokens/s", "Why"]
+        cells = [headers]
+        for r in self.results:
+            cells.append([
+                r.model,
+                f"{_ICONS.get(r.verdict, '')} {r.verdict}".strip(),
+                _mb(r.model_memory_mb),
+                _mb(r.free_before_mb),
+                _mb(r.lowest_free_mb),
+                f"+{_mb(r.swap_growth_mb)}" if r.swap_growth_mb else "-",
+                f"{r.tokens_per_sec:.1f}" if r.tokens_per_sec is not None else "-",
+                r.reason,
+            ])
+        # Drop columns with no data in any row (the "Why" column always stays).
+        keep = [i for i in range(len(headers))
+                if i in (0, 1, len(headers) - 1) or any(row[i] not in ("-", "") for row in cells[1:])]
+        cells = [[row[i] for i in keep] for row in cells]
+        widths = [max(_width(row[i]) for row in cells) for i in range(len(keep))]
+        lines = ["| " + " | ".join(_pad(c, w) for c, w in zip(row, widths)) + " |" for row in cells]
+        lines.insert(1, "|" + "|".join("-" * (w + 2) for w in widths) + "|")
+        return "\n".join(lines)
+
+    def __str__(self) -> str:
+        kind = "estimated from download sizes" if self.estimated else "measured while each model ran"
+        parts = [f"Will it fit? This machine has {_mb(self.total_memory_mb)} of memory ({kind}).", "",
+                 self.table(), "", self.recommendation()]
+        parts += self.notes
+        return "\n".join(parts)
+
+
+def from_comparison(comparison, thresholds: Optional[FitThresholds] = None) -> FitReport:
+    """Build a :class:`FitReport` from the rows of a :class:`Comparison`."""
+    results = []
+    for row in comparison.rows():
+        model, error = row["model"], row.get("error")
+        common = dict(model=model, model_memory_mb=row.get("model_size_mb"),
+                      free_before_mb=row.get("free_before_mb"), lowest_free_mb=row.get("min_available_mb"),
+                      swap_growth_mb=row.get("swap_growth_mb"), tokens_per_sec=row.get("tokens_per_sec"))
+        if error:
+            # The model never ran, so free memory during the attempt says nothing about it.
+            common.update(free_before_mb=None, lowest_free_mb=None, swap_growth_mb=None)
+            if _is_memory_error(error):
+                results.append(FitResult(verdict=WONT_FIT, reason=f"The engine could not load it: {error}", **common))
+            elif _is_not_found(error):
+                results.append(FitResult(verdict=NOT_INSTALLED, reason="Not installed, so not measured.", **common))
+            else:
+                results.append(FitResult(verdict=FAILED, reason=f"Not measured: {error}", **common))
+            continue
+        if row.get("min_available_mb") is None:
+            results.append(FitResult(verdict=FAILED, reason="No memory data (memory tracking was off).", **common))
+            continue
+        verdict, reason = assess(row["min_available_mb"], row.get("swap_growth_mb"), thresholds)
+        results.append(FitResult(verdict=verdict, reason=reason, **common))
+    return FitReport(results, total_memory_mb=psutil.virtual_memory().total / _MB)
+
+
+def estimate_fit(
+    models: Optional[List[str]] = None,
+    *,
+    backend_factory: Callable[[str], LLMBackend] = OllamaBackend,
+    thresholds: Optional[FitThresholds] = None,
+    overhead: float = DEFAULT_OVERHEAD,
+) -> FitReport:
+    """Estimate whether installed models fit, without running them.
+
+    A model's memory is estimated as ``overhead`` times its download size,
+    and compared with the memory free right now. Estimates are a guide: the
+    real figure depends on context length and on what else is running. Use
+    :func:`compare_models` and :meth:`Comparison.fit_report` to measure.
+
+    Args:
+        models: Model names to check (default: every installed model).
+        backend_factory: Builds a backend; only used to ask the engine which
+            models are installed and loaded.
+        thresholds: Free-memory levels for each verdict.
+        overhead: Loaded size as a multiple of download size.
+    """
+    backend = backend_factory(models[0] if models else "")
+    installed = {m["name"]: m for m in backend.installed_models()}
+    loaded = backend.loaded_models()
+    vm = psutil.virtual_memory()
+    available, total = vm.available / _MB, vm.total / _MB
+
+    wanted = models or sorted(installed, key=lambda n: installed[n].get("size_mb") or 0)
+    results = []
+    for name in wanted:
+        entry = _find(installed, name)
+        if entry is None:
+            results.append(FitResult(model=name, verdict=NOT_INSTALLED, estimated=True,
+                                     reason=f"Not installed. Run `ollama pull {name}` to check it."))
+            continue
+        size = entry.get("size_mb")
+        if size is None:
+            results.append(FitResult(model=entry["name"], verdict=FAILED, estimated=True,
+                                     reason="The engine did not report its size."))
+            continue
+        need = size * overhead
+        is_loaded = any(_same(entry["name"], m) for m in loaded)
+        after = available if is_loaded else available - need  # a loaded model already uses its memory
+        common = dict(model=entry["name"], estimated=True, model_memory_mb=need,
+                      free_before_mb=available, lowest_free_mb=max(after, 0))
+        if need > total * 0.9 or after < 0:
+            results.append(FitResult(verdict=WONT_FIT, **common, reason=(
+                f"Needs about {_mb(need)}; only {_mb(available)} is free"
+                + (" and this machine has " + _mb(total) + " in total." if need > total * 0.9 else ".")
+                + " Try a smaller or more quantized version.")))
+            continue
+        verdict, reason = assess(after, None, thresholds)
+        if is_loaded:
+            reason = "Already loaded. " + reason
+        results.append(FitResult(verdict=verdict, reason=reason, **common))
+
+    notes = []
+    others = [m for m in loaded if not any(_same(m, r.model) for r in results)]
+    if others:
+        notes.append(f"Note: {', '.join(others)} {'is' if len(others) == 1 else 'are'} loaded right now and "
+                     "using memory; unloading frees it for other models.")
+    notes.append("Estimates use download size x "
+                 f"{overhead:g}; longer contexts need more. Measure with compare_models() to be sure.")
+    return FitReport(results, total_memory_mb=total, estimated=True, notes=notes)
+
+
+def _find(installed: Dict[str, Dict[str, Any]], name: str) -> Optional[Dict[str, Any]]:
+    for key, entry in installed.items():
+        if _same(key, name):
+            return entry
+    return None
+
+
+def _same(a: str, b: str) -> bool:
+    def norm(n):
+        return n if ":" in n else n + ":latest"
+    return norm(a) == norm(b)
+
+
+def _is_memory_error(error: str) -> bool:
+    return bool(re.search(r"memory|out of memory|oom|insufficient", error, re.I))
+
+
+def _is_not_found(error: str) -> bool:
+    return bool(re.search(r"not found|pull", error, re.I))
+
+
+def _mb(value: Optional[float]) -> str:
+    if value is None:
+        return "-"
+    if value >= 1024:
+        return f"{value / 1024:.1f} GB"
+    return f"{value:.0f} MB"
+
+
+def _width(text: str) -> int:
+    # Emoji take two columns in most terminals; the variation selector takes none.
+    return sum(0 if ch == "️" else 2 if ord(ch) > 0x2000 else 1 for ch in text)
+
+
+def _pad(text: str, width: int) -> str:
+    return text + " " * (width - _width(text))

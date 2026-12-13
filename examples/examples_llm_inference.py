@@ -13,7 +13,7 @@ this machine and are never stored by the profiler.
 import json
 
 from smartprofiler import plot_profiling_stats
-from smartprofiler.llm import LLMBackendError, LLMProfiler, OllamaBackend, compare_models
+from smartprofiler.llm import LLMBackendError, LLMProfiler, OllamaBackend, compare_models, estimate_fit
 
 MODEL = "llama3.2"
 
@@ -69,6 +69,12 @@ def main():
     )
     print(result.table())
     print("Chart saved to", result.plot(output_dir="output"))
+
+    # 6. Will it fit? Verdicts for each model on this machine, from the measurements above.
+    print(result.fit_report())
+
+    # 7. A quick estimate for every installed model, without running any of them.
+    print(estimate_fit())
 
 
 if __name__ == "__main__":

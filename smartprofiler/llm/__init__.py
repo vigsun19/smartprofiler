@@ -6,6 +6,7 @@ machine unless told otherwise.
 """
 from .backends import BackendStats, Chunk, LLMBackend, LLMBackendError, OllamaBackend
 from .compare import Comparison, ModelResult, compare_models
+from .fit import FitReport, FitResult, FitThresholds, estimate_fit
 from .memory import MemorySampler
 from .profiler import MEMORY_METRICS, METRICS, LLMProfiler
 
@@ -22,4 +23,8 @@ __all__ = [
     "compare_models",
     "Comparison",
     "ModelResult",
+    "estimate_fit",
+    "FitReport",
+    "FitResult",
+    "FitThresholds",
 ]
