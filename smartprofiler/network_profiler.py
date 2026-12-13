@@ -1,7 +1,7 @@
 import psutil
 import logging
 from contextlib import contextmanager
-from typing import Callable, Optional, Dict
+from typing import Any, Callable, Optional, Dict
 from .base_profiler import BaseProfiler
 
 class NetworkProfiler(BaseProfiler):
@@ -31,7 +31,7 @@ class NetworkProfiler(BaseProfiler):
         if network_metrics:
             self.network_metrics.update(network_metrics)
 
-    def _get_network_stats(self) -> psutil._common.snetio:
+    def _get_network_stats(self) -> Any:
         """Get current network I/O stats."""
         try:
             return psutil.net_io_counters()
@@ -40,7 +40,7 @@ class NetworkProfiler(BaseProfiler):
                 self.logger.error(f"Error retrieving network stats: {e}")
             raise
 
-    def _log_network_diff(self, label: str, before: psutil._common.snetio, after: psutil._common.snetio):
+    def _log_network_diff(self, label: str, before: Any, after: Any):
         """Log and store the difference in network I/O stats."""
         metrics = {}
         if self.network_metrics.get('bytes_sent'):

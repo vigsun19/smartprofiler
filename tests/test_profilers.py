@@ -3,6 +3,7 @@ import time
 import logging
 import sys
 import tracemalloc
+import tempfile
 from unittest.mock import patch, MagicMock
 from smartprofiler import CPUProfiler, DiskProfiler, FunctionProfiler, MemoryProfiler, NetworkProfiler
 
@@ -73,44 +74,36 @@ class TestProfilers(unittest.TestCase):
         self.cpu_profiler.summarize_stats()
         self.assertTrue(any("test_block" in call[0][0] for call in self.log_stream.write.call_args_list))
 
-    @patch('builtins.open', new_callable=MagicMock)
-    def test_disk_profiler_function(self, mock_open):
-        mock_file = MagicMock()
-        mock_open.return_value.__enter__.return_value = mock_file
+    # These write to a real temporary file. Mocking builtins.open would also
+    # break psutil on Linux, which reads /proc/diskstats with open().
+    def _write_temp_file(self):
+        with tempfile.NamedTemporaryFile('w') as f:
+            f.write("test data")
+            f.flush()
 
+    def test_disk_profiler_function(self):
         @self.disk_profiler.profile_function
         def test_func():
-            with open('test.txt', 'w') as f:
-                f.write("test data")
+            self._write_temp_file()
 
         test_func()
         stats = self.disk_profiler.get_stats()
         self.assertEqual(len(stats), 1)
         self.assertIn('write_bytes', stats[0]['metrics'])
-        self.assertEqual(stats[0]['metrics']['write_bytes'], 0)  # Mocked, so no actual writes
+        self.assertGreaterEqual(stats[0]['metrics']['write_bytes'], 0)
 
-    @patch('builtins.open', new_callable=MagicMock)
-    def test_disk_profiler_block(self, mock_open):
-        mock_file = MagicMock()
-        mock_open.return_value.__enter__.return_value = mock_file
-
+    def test_disk_profiler_block(self):
         with self.disk_profiler.profile_block("disk_block"):
-            with open('test.txt', 'w') as f:
-                f.write("test data")
+            self._write_temp_file()
 
         stats = self.disk_profiler.get_stats()
         self.assertEqual(len(stats), 1)
         self.assertEqual(stats[0]['label'], "disk_block")
         self.assertIn('write_bytes', stats[0]['metrics'])
 
-    @patch('builtins.open', new_callable=MagicMock)
-    def test_disk_profiler_line(self, mock_open):
-        mock_file = MagicMock()
-        mock_open.return_value.__enter__.return_value = mock_file
-
+    def test_disk_profiler_line(self):
         with self.disk_profiler.profile_line("disk_line"):
-            with open('test.txt', 'w') as f:
-                f.write("test data")
+            self._write_temp_file()
 
         stats = self.disk_profiler.get_stats()
         self.assertEqual(len(stats), 1)
@@ -324,3 +317,16 @@ class TestProfilers(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestDiskProfilerWithoutIOCounters(unittest.TestCase):
+    """Some containers and VMs expose no disk I/O counters (psutil returns None)."""
+
+    def test_block_records_usage_only(self):
+        profiler = DiskProfiler(disk_path='/', enable_logging=False)
+        with patch('psutil.disk_io_counters', return_value=None):
+            with profiler.profile_block("no io"):
+                pass
+        metrics = profiler.get_stats()[0]['metrics']
+        self.assertNotIn('read_bytes', metrics)
+        self.assertIn('disk_usage', metrics)
