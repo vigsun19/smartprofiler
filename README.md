@@ -360,6 +360,8 @@ The 1B model generates about 60% faster and needs about 1 GB less memory. "Min f
 
 Each model starts cold: models already loaded are unloaded first, a warm-up call measures the load time, and the speed and latency figures come from the calls after it. Unloading also affects models other apps are using, which reload on their next request. Pass `unload_between=False` to leave loaded models alone. A model that fails (for example, one that isn't installed) gets its error in the table, and the run carries on.
 
+Models run smallest first, so a big model that pushes other apps' memory to swap can't make the smaller ones after it look better than they are. The table keeps the order you gave. Pass `order="as_given"` to run them in your order instead.
+
 #### Will it fit?
 
 A model that runs isn't always a model you should run: if it leaves your machine short of memory, everything else slows down. SmartProfiler tells you, for each model, how much memory it leaves free on *this* machine, and whether that's safe.
@@ -383,6 +385,8 @@ Will it fit? This machine has 8.00 GB of memory (measured while each model ran).
 
 Recommended: llama3.2:1b (it fits, but closing other apps helps).
 ```
+
+If a model makes the system move a lot of other apps' memory to disk (swap), the report adds a note: free memory measured for the models after it may look better than usual until that memory comes back.
 
 To check before running anything, `estimate_fit()` looks at every installed model and estimates its memory from its download size (loaded models take about 1.2x their download size at the default context length):
 

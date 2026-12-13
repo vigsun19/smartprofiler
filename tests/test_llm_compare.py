@@ -516,3 +516,57 @@ class TestOllamaLoadedModelMemory(unittest.TestCase):
         session.get.return_value = ps
         self.assertEqual(OllamaBackend("llama3.2", session=session).loaded_model_memory(),
                          {"llama3.2:latest": 2442.0})
+
+
+class SizedBackend(FakeBackend):
+    speeds = {"small": 100.0, "big": 25.0, "unknown": 50.0}
+    INSTALLED = [{"name": "big:latest", "size_mb": 4000.0}, {"name": "small:latest", "size_mb": 800.0},
+                 {"name": "unknown:latest", "size_mb": None}]
+
+    def installed_models(self):
+        return self.INSTALLED
+
+
+class TestRunOrder(unittest.TestCase):
+    def run_compare(self, models, **kwargs):
+        self.log = []
+        return compare_models(models, ["a"], progress=None, settle_s=0, warmup=False,
+                              backend_factory=lambda m: SizedBackend(m, self.log, set()), **kwargs)
+
+    def generated(self):
+        return [entry[1] for entry in self.log if entry[0] == "generate"]
+
+    def test_smallest_first_by_default_but_reported_as_given(self):
+        result = self.run_compare(["big", "missing", "small", "unknown"])
+        # known sizes smallest first, then unknown sizes (incl. not installed) in the order given
+        self.assertEqual(result.run_order, ["small", "big", "missing", "unknown"])
+        self.assertEqual(self.generated(), ["small", "big", "missing", "unknown"])
+        self.assertEqual([r["model"] for r in result.rows()], ["big", "missing", "small", "unknown"])
+        self.assertAlmostEqual(result.rows()[0]["tokens_per_sec"], 25.0)  # rows still match their model
+        self.assertIn("not found", result.rows()[1]["error"])
+
+    def test_as_given(self):
+        result = self.run_compare(["big", "small"], order="as_given")
+        self.assertEqual(result.run_order, ["big", "small"])
+        self.assertEqual(self.generated(), ["big", "small"])
+
+    def test_tag_less_names_match_latest(self):
+        result = self.run_compare(["big:latest", "small"])
+        self.assertEqual(result.run_order, ["small", "big:latest"])
+
+    def test_engine_unreachable_keeps_given_order(self):
+        def factory(m):
+            raise ValueError("Refusing to send prompts to non-local host")
+        result = compare_models(["b", "a"], ["q"], progress=None, settle_s=0, backend_factory=factory)
+        self.assertEqual(result.run_order, ["b", "a"])
+        self.assertTrue(all(r["error"] for r in result.rows()))
+
+    def test_invalid_order(self):
+        with self.assertRaises(ValueError):
+            compare_models(["a"], ["q"], progress=None, order="biggest_first")
+
+    def test_progress_counts_follow_run_order(self):
+        messages = []
+        compare_models(["big", "small"], ["a"], progress=messages.append, settle_s=0, warmup=False,
+                       backend_factory=lambda m: SizedBackend(m, [], set()))
+        self.assertEqual(messages, ["[1/2] small: call 1/1", "[2/2] big: call 1/1"])

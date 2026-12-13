@@ -314,3 +314,45 @@ class TestFormatting(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSwapNotes(unittest.TestCase):
+    def make(self, rows, run_order=None):
+        c = comparison(*rows)
+        if run_order:
+            c.run_order = run_order
+        return c.fit_report()
+
+    def test_note_when_an_earlier_model_swapped(self):
+        report = self.make([dict(model="llama3.2", min_available_mb=700, swap_growth_mb=1355),
+                            dict(model="llama3.2:1b", min_available_mb=1100)])
+        self.assertEqual(len(report.notes), 1)
+        note = report.notes[0]
+        self.assertIn("while llama3.2 ran, the system moved 1.32 GB", note)
+        self.assertIn("(llama3.2:1b)", note)
+        self.assertIn(note, str(report))
+
+    def test_no_note_when_the_swapping_model_ran_last(self):
+        # Shown first in the table, but run last (smallest first): nothing after it to distort.
+        report = self.make([dict(model="llama3.2", min_available_mb=700, swap_growth_mb=1355),
+                            dict(model="llama3.2:1b", min_available_mb=1100)],
+                           run_order=["llama3.2:1b", "llama3.2"])
+        self.assertEqual(report.notes, [])
+
+    def test_no_note_for_small_swap(self):
+        report = self.make([dict(model="a", min_available_mb=700, swap_growth_mb=100),
+                            dict(model="b", min_available_mb=1100)])
+        self.assertEqual(report.notes, [])
+
+    def test_failed_later_models_are_not_mentioned(self):
+        report = self.make([dict(model="a", min_available_mb=700, swap_growth_mb=900),
+                            dict(model="b", error="model 'b' not found"),
+                            dict(model="c", min_available_mb=1100)])
+        self.assertIn("(c)", report.notes[0])
+        self.assertNotIn("b,", report.notes[0])
+
+    def test_uses_the_swap_threshold(self):
+        rows = [dict(model="a", min_available_mb=700, swap_growth_mb=300), dict(model="b", min_available_mb=1100)]
+        self.assertEqual(len(self.make(rows).notes), 1)
+        report = comparison(*rows).fit_report(FitThresholds(swap_mb=500))
+        self.assertEqual(report.notes, [])

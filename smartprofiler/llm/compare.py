@@ -55,6 +55,8 @@ class ModelResult:
 class Comparison:
     """The result of :func:`compare_models`."""
     results: List[ModelResult]
+    #: Model names in the order they were actually run (see ``order``).
+    run_order: List[str] = field(default_factory=list)
 
     def rows(self) -> List[Dict[str, Any]]:
         """One dict per model, keyed by the names in ``COLUMNS``."""
@@ -133,13 +135,21 @@ def compare_models(
     settle_s: float = 1.0,
     options: Optional[Dict[str, Any]] = None,
     track_memory: bool = True,
+    order: str = "smallest_first",
     backend_factory: Callable[[str], LLMBackend] = OllamaBackend,
     progress: Optional[Callable[[str], None]] = print,
     **profiler_kwargs,
 ) -> Comparison:
     """Run the same prompts on each model and compare speed, latency and memory.
 
-    For each model, in order:
+    Models are run smallest first (``order="smallest_first"``, by the size the
+    engine reports; models of unknown size run last, in the order given), so
+    a big model that pushes other apps' memory to disk can't make free memory
+    look better than it is for the models measured after it. Results are
+    always reported in the order given. Use ``order="as_given"`` to run them
+    in that order too.
+
+    For each model:
 
     1. With ``unload_between``, every model the engine has loaded is unloaded
        first, so each model starts cold and its memory is measured on its own.
@@ -170,6 +180,7 @@ def compare_models(
         runs: How many times to send each prompt.
         options: Engine options for every call, e.g. ``{"temperature": 0}``.
         track_memory: Measure memory during calls (see ``LLMProfiler``).
+        order: ``"smallest_first"`` (default) or ``"as_given"``.
         backend_factory: Builds a backend for a model name. Use it to set a
             host or to use another backend, e.g.
             ``lambda m: OllamaBackend(m, host="http://127.0.0.1:11435")``.
@@ -182,13 +193,16 @@ def compare_models(
         raise ValueError("prompts must not be empty")
     if runs < 1:
         raise ValueError("runs must be at least 1")
+    if order not in ("smallest_first", "as_given"):
+        raise ValueError('order must be "smallest_first" or "as_given"')
     say = progress or (lambda _msg: None)
     profiler_kwargs.setdefault("enable_logging", False)
 
-    results = []
-    for i, model in enumerate(models, 1):
-        result = ModelResult(model=model)
-        results.append(result)
+    results = [ModelResult(model=m) for m in models]
+    sequence = _run_order(models, backend_factory) if order == "smallest_first" else list(range(len(models)))
+    for i, index in enumerate(sequence, 1):
+        model = models[index]
+        result = results[index]
         backend = None
         try:
             backend = backend_factory(model)
@@ -220,7 +234,28 @@ def compare_models(
                 except Exception:  # best effort: the model may never have loaded
                     pass
         result.row = _row(result, warmup)
-    return Comparison(results)
+    return Comparison(results, run_order=[models[i] for i in sequence])
+
+
+def _run_order(models: List[str], backend_factory: Callable[[str], LLMBackend]) -> List[int]:
+    """Indexes of ``models``, smallest first by the engine's reported size.
+
+    Models of unknown size go last in the order given; if the engine can't be
+    asked, the order given is kept.
+    """
+    try:
+        installed = backend_factory(models[0]).installed_models()
+    except Exception:  # e.g. a refused host: each model will report its own error
+        return list(range(len(models)))
+
+    def norm(name):
+        return name if ":" in name else name + ":latest"
+    sizes = {norm(m["name"]): m.get("size_mb") for m in installed if m.get("name")}
+
+    def key(i):
+        size = sizes.get(norm(models[i]))
+        return (size is None, size or 0, i)
+    return sorted(range(len(models)), key=key)
 
 
 def _unload_all(backend: LLMBackend, timeout_s: float, settle_s: float) -> bool:

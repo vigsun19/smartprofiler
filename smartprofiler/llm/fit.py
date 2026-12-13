@@ -198,7 +198,28 @@ def from_comparison(comparison, thresholds: Optional[FitThresholds] = None) -> F
             continue
         verdict, reason = assess(row["min_available_mb"], row.get("swap_growth_mb"), thresholds)
         results.append(FitResult(verdict=verdict, reason=reason, **common))
-    return FitReport(results, total_memory_mb=psutil.virtual_memory().total / _MB)
+    t = thresholds or FitThresholds()
+    return FitReport(results, total_memory_mb=psutil.virtual_memory().total / _MB,
+                     notes=_swap_notes(comparison, t.swap_mb))
+
+
+def _swap_notes(comparison, swap_mb: float) -> List[str]:
+    """Warn when a model pushed other apps' memory to disk before others were measured.
+
+    After that, free memory looks better than usual until the apps pull their
+    memory back in, so models measured next can look safer than they are.
+    """
+    rows = {r["model"]: r for r in comparison.rows()}
+    order = list(getattr(comparison, "run_order", None) or rows)
+    notes = []
+    for i, model in enumerate(order):
+        swap = (rows.get(model) or {}).get("swap_growth_mb")
+        later = [m for m in order[i + 1:] if not (rows.get(m) or {}).get("error")]
+        if swap and swap >= swap_mb and later:
+            notes.append(f"Note: while {model} ran, the system moved {_mb(swap)} of other apps' memory to disk. "
+                         f"Free memory for the models measured after it ({', '.join(later)}) may look better "
+                         "than usual until that memory comes back.")
+    return notes
 
 
 def estimate_fit(
