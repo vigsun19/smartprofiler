@@ -17,6 +17,12 @@ setup(
         'requests>=2.28.0',
         'psutil>=5.9.0',  # Added for NetworkProfiler and DiskProfiler
     ],
+    extras_require={
+        # Local LLM inference profiling (smartprofiler.llm). The Ollama backend
+        # only needs requests, already a core dependency; backends such as
+        # llama.cpp and MLX will add their packages here.
+        'llm': [],
+    },
     description='A comprehensive Python library for profiling CPU, disk, memory, network I/O, and function calls with integrated visualization.',
     long_description=long_description,
     long_description_content_type='text/markdown',
