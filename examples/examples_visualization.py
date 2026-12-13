@@ -1,3 +1,5 @@
+import os
+import tempfile
 import time
 import random
 import requests
@@ -15,7 +17,7 @@ def main():
     # Example 1: CPU, Disk, and Memory Profiling
     print("Generating visualization for CPU, Disk, and Memory profiling...")
     cpu_profiler = CPUProfiler(time_func='execution_time', logger=logger)
-    disk_profiler = DiskProfiler(disk_path='/tmp', disk_metrics={'write_bytes': True, 'disk_usage': False}, logger=logger)
+    disk_profiler = DiskProfiler(disk_path=tempfile.gettempdir(), disk_metrics={'write_bytes': True, 'disk_usage': False}, logger=logger)
     mem_profiler = MemoryProfiler(logger=logger)
 
     # CPU-intensive task (matrix multiplication)
@@ -36,7 +38,7 @@ def main():
     @disk_profiler.profile_function
     @mem_profiler.profile_function
     def write_large_file():
-        with open('/tmp/large_file.txt', 'w') as f:
+        with open(os.path.join(tempfile.gettempdir(), 'large_file.txt'), 'w') as f:
             for _ in range(1000):
                 f.write("Sample data " * 1000 + "\n")
 
@@ -53,7 +55,7 @@ def main():
             with mem_profiler.profile_block("mixed_workload"):
                 data = [random.random() for _ in range(5**6)]
                 time.sleep(0.5)
-                with open('/tmp/mixed_file.txt', 'w') as f:
+                with open(os.path.join(tempfile.gettempdir(), 'mixed_file.txt'), 'w') as f:
                     f.write(str(data))
 
     # Line profiling (quick computation)

@@ -22,7 +22,7 @@ class TestProfilers(unittest.TestCase):
 
         # Initialize profilers with the test logger
         self.cpu_profiler = CPUProfiler(time_func='execution_time', logger=self.logger)
-        self.disk_profiler = DiskProfiler(disk_path='/tmp', logger=self.logger)
+        self.disk_profiler = DiskProfiler(disk_path=tempfile.gettempdir(), logger=self.logger)
         self.func_profiler = FunctionProfiler(logger=self.logger)
         self.mem_profiler = MemoryProfiler(logger=self.logger)
         self.net_profiler = NetworkProfiler(logger=self.logger)

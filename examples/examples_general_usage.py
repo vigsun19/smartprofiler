@@ -1,3 +1,5 @@
+import os
+import tempfile
 import time
 import requests
 import logging
@@ -56,7 +58,7 @@ def main():
 
     # Initialize profilers with custom logging settings
     cpu_profiler = CPUProfiler(time_func='execution_time', logger=logger, log_level=logging.DEBUG)
-    disk_profiler = DiskProfiler(disk_path='/tmp', disk_metrics={'write_bytes': True, 'disk_usage': False}, logger=logger, log_level=logging.DEBUG)
+    disk_profiler = DiskProfiler(disk_path=tempfile.gettempdir(), disk_metrics={'write_bytes': True, 'disk_usage': False}, logger=logger, log_level=logging.DEBUG)
     func_profiler = FunctionProfiler(logger=logger, log_level=logging.DEBUG)
     mem_profiler = MemoryProfiler(logger=logger, log_level=logging.DEBUG)
     net_profiler = NetworkProfiler(network_metrics={'bytes_sent': True, 'bytes_recv': True}, logger=logger, log_level=logging.DEBUG)
@@ -76,7 +78,7 @@ def main():
     # Example 2: Profile a disk-intensive block
     print("Profiling a disk-intensive block (writing to a file):")
     with disk_profiler.profile_block("disk_write_block"):
-        with open('/tmp/test_file.txt', 'w') as f:
+        with open(os.path.join(tempfile.gettempdir(), 'test_file.txt'), 'w') as f:
             f.write("Sample data " * 1000)
     disk_profiler.summarize_stats()
     print()
