@@ -33,11 +33,27 @@ To profile local LLM inference, install the `llm` extra:
 pip install "smartprofiler[llm]"
 ```
 
+This also installs the `smartprofiler` command. To find out which of your local models your machine can comfortably run:
+```bash
+smartprofiler fit
+```
+
+If you only want the command, [pipx](https://pipx.pypa.io) installs it in its own environment:
+```bash
+pipx install "smartprofiler[llm]"
+```
+
 ### Requirements:
 
 - Python 3.8 or higher
 - Dependencies: matplotlib, numpy, requests, psutil
 - LLM profiling: a running [Ollama](https://ollama.com) server with at least one model pulled (e.g. `ollama pull llama3.2`)
+
+## What's New (unreleased)
+
+- **Will it fit?** For each model, how much memory it leaves free on this machine, and whether that's safe. See [Will it fit?](#will-it-fit).
+- **Command line**: `smartprofiler fit` and `smartprofiler compare`, no code needed. See [From the command line](#from-the-command-line).
+- **Model comparison** runs models smallest first, so a big model's swapping can't skew the smaller ones' results.
 
 ## What's New in 1.3.0
 
@@ -286,6 +302,32 @@ cpu_profiler.summarize_stats()
 ```bash
 pip install "smartprofiler[llm]"
 ```
+
+#### From the command line
+
+Two commands cover the common questions, with no code to write:
+
+```bash
+smartprofiler fit                              # will my installed models fit? (instant, runs nothing)
+smartprofiler fit llama3.2 llama3.1:8b         # just these models
+smartprofiler compare llama3.2 llama3.2:1b     # run them and measure speed and memory
+```
+
+`fit` estimates from each model's download size and the memory free right now. `compare` runs each model cold on two short built-in prompts (or your own, with `--prompt`), prints the comparison table, then a fit report based on what it measured. Other options:
+
+| Option | Meaning |
+|---|---|
+| `--json` | Print JSON instead of tables, for scripts |
+| `--safe-gb`, `--tight-gb`, `--swap-mb` | Change the [verdict](#will-it-fit) levels (defaults: 2 GB, 1 GB, 256 MB) |
+| `--host` | Ollama's address (default `http://localhost:11434`); other machines need `--allow-remote` |
+| `--runs N` | (`compare`) Times to run each prompt (default 2) |
+| `--order as_given` | (`compare`) Run models in the order given instead of smallest first |
+| `--no-unload` | (`compare`) Don't unload models first: faster, but load times and memory are less accurate |
+| `--csv PATH`, `--plot DIR` | (`compare`) Also save a CSV or a chart |
+
+`python -m smartprofiler` works too, and `smartprofiler --help` lists everything. If Ollama isn't running, the command says so and exits with code 3.
+
+#### From Python
 
 For each call it records:
 

@@ -43,5 +43,8 @@ setup(
     ],
     keywords=['profiling', 'performance', 'llm', 'ollama', 'inference', 'benchmark'],
     python_requires='>=3.8',
+    entry_points={
+        'console_scripts': ['smartprofiler=smartprofiler.cli:main'],
+    },
     include_package_data=True,  # Ensure non-code files are included
 )

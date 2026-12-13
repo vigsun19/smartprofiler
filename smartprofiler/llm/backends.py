@@ -109,6 +109,10 @@ class LLMBackend(ABC):
     def unload(self, model: Optional[str] = None) -> None:
         """Ask the engine to unload ``model`` (default: this backend's model)."""
 
+    def version(self) -> Optional[str]:
+        """The engine's version, or ``None`` if it can't be reached."""
+        return None
+
 
 _NS = 1e-9
 
@@ -193,6 +197,9 @@ class OllamaBackend(LLMBackend):
                 "quantization": details.get("quantization_level"),
             })
         return models
+
+    def version(self) -> Optional[str]:
+        return self._get_json("/api/version").get("version")
 
     def unload(self, model: Optional[str] = None) -> None:
         response = self._session.post(

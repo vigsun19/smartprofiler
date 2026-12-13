@@ -228,6 +228,7 @@ def estimate_fit(
     backend_factory: Callable[[str], LLMBackend] = OllamaBackend,
     thresholds: Optional[FitThresholds] = None,
     overhead: float = DEFAULT_OVERHEAD,
+    measure_hint: str = "Measure with compare_models() to be sure.",
 ) -> FitReport:
     """Estimate whether installed models fit, without running them.
 
@@ -242,6 +243,8 @@ def estimate_fit(
             models are installed and loaded.
         thresholds: Free-memory levels for each verdict.
         overhead: Loaded size as a multiple of download size.
+        measure_hint: The closing sentence of the estimates note, pointing
+            to a way to measure.
     """
     backend = backend_factory(models[0] if models else "")
     installed = {m["name"]: m for m in backend.installed_models()}
@@ -284,7 +287,7 @@ def estimate_fit(
         notes.append(f"Note: {', '.join(others)} {'is' if len(others) == 1 else 'are'} loaded right now and "
                      "using memory; unloading frees it for other models.")
     notes.append("Estimates use download size x "
-                 f"{overhead:g}; longer contexts need more. Measure with compare_models() to be sure.")
+                 f"{overhead:g}; longer contexts need more. " + measure_hint)
     return FitReport(results, total_memory_mb=total, estimated=True, notes=notes)
 
 
