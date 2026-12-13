@@ -197,7 +197,7 @@ class TestEstimateFit(unittest.TestCase):
                          "Recommended: llama3.2:1b (the largest model that fits comfortably).")
 
     def test_more_than_free_but_less_than_the_machine_is_risky(self):
-        # The case from an 8 GB Mac with apps open: 1.58 GB free, llama3.2 needs ~2.3 GB.
+        # The case from an 8 GB laptop with apps open: 1.58 GB free, llama3.2 needs ~2.3 GB.
         report = self.estimate(["llama3.2"], available=1618, total=8192)
         result = report.results[0]
         self.assertEqual(result.verdict, RISKY)
@@ -360,7 +360,7 @@ class TestAdvice(unittest.TestCase):
         self.assertIn("Expect slowdowns; prefer a smaller model", assess(3000, 512)[1])
 
     def test_busy_8gb_mac(self):
-        # The run that prompted this: 2.31 GB free on an 8 GB Mac, every model risky.
+        # The run that prompted this: 2.31 GB free on an 8 GB laptop, every model risky.
         # (This fixture's llama3.2 needs ~2.37 GB; give it the same ~50 MB to spare.)
         report = self.estimate(["llama3.2:1b", "llama3.2"], available=2475, total=8192)
         self.assertEqual([r.verdict for r in report.results], [RISKY, RISKY])
@@ -392,7 +392,7 @@ class TestAdvice(unittest.TestCase):
         self.assertIn("Prefer a smaller model: even with other apps closed", too_big.reason)
 
     def test_measured_advice(self):
-        # llama3.2 on the 8 GB Mac: free memory fell to 716 MB, but the model is 2.4 GB.
+        # llama3.2 on the 8 GB laptop: free memory fell to 716 MB, but the model is 2.4 GB.
         busy = self.measured(8192, model_size_mb=2442, min_available_mb=716)
         self.assertEqual(busy.verdict, RISKY)
         self.assertTrue(busy.fits_when_idle)

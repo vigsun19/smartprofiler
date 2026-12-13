@@ -196,8 +196,8 @@ def _err(message: str) -> None:
 
 
 def _hide_openssl_warning() -> None:
-    """Hide urllib3's NotOpenSSLWarning, which every user of Apple's built-in Python
-    sees on import. It's about TLS to remote servers; this command only talks to
+    """Hide urllib3's NotOpenSSLWarning, which Python builds linked against
+    LibreSSL print on import. It's about TLS to remote servers; this command only talks to
     Ollama over plain HTTP on this machine. (The library itself leaves it alone.)"""
     warnings.filterwarnings("ignore", message=r"urllib3 v2 only supports OpenSSL")
 

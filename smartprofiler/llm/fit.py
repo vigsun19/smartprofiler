@@ -26,13 +26,13 @@ FAILED = "failed"
 _ICONS = {SAFE: "✅", TIGHT: "⚠️", RISKY: "❌", WONT_FIT: "⛔", NOT_INSTALLED: "·", FAILED: "·"}
 _RANK = {SAFE: 0, TIGHT: 1, RISKY: 2, WONT_FIT: 3}
 
-#: Measured on Apple Silicon with Ollama: loaded models took about 1.2x their
+#: Measured with Ollama: loaded models took about 1.2x their
 #: download size (2019 -> 2442 MB and 1240 -> 1448 MB) at the default context
 #: length. Longer contexts need more.
 DEFAULT_OVERHEAD = 1.2
 
 #: Rough memory the operating system itself keeps in use with no apps open
-#: (about what an idle 8 GB Mac leaves unavailable). Used only to choose the
+#: (about what an idle 8 GB laptop leaves unavailable). Used only to choose the
 #: advice: "close some apps" or "use a smaller model".
 IDLE_SYSTEM_MB = 3072
 

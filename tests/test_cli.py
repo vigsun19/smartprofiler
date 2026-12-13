@@ -236,7 +236,7 @@ class TestEntryPoints(unittest.TestCase):
         self.assertIn("Can't reach Ollama", err.getvalue())
 
     def test_hides_urllib3_openssl_warning(self):
-        # Apple's built-in Python 3.9 makes urllib3 warn on import; simulate that
+        # Python builds linked against LibreSSL make urllib3 warn on import; simulate that
         # warning being raised while the command runs, in a fresh interpreter.
         script = (
             "import warnings, sys\n"

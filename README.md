@@ -14,7 +14,7 @@ smartprofiler fit                              # which installed models fit? (in
 smartprofiler compare llama3.2 llama3.2:1b     # run them and measure speed and memory
 ```
 
-Real output from `smartprofiler fit` on an 8 GB MacBook Air with a few apps open:
+Real output from `smartprofiler fit` on an 8 GB laptop with a few apps open:
 
 ```
 Will it fit? This machine has 8.00 GB of memory (estimated from download sizes).
@@ -162,7 +162,7 @@ result.plot(output_dir="output")   # bar chart per metric
 result.to_csv("comparison.csv")    # or result.to_json(...)
 ```
 
-Example output on an 8 GB Apple Silicon laptop:
+Example output on an 8 GB laptop:
 
 ```
 | Model       | Tokens/s | TTFT p50 (s) | TTFT p95 (s) | Latency p50 (s) | Latency p95 (s) | Load (s) | Model mem (MB) | GPU mem (MB) | Peak RSS (MB) | Free before (MB) | Min free (MB) | Swap + (MB) | Calls |

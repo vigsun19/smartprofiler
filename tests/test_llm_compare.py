@@ -427,7 +427,7 @@ class FakeProc:
 
 
 class LateReleaseBackend(FakeBackend):
-    """Real Ollama on the Mac: stops listing the model at once, but its process
+    """Real Ollama, as measured: stops listing the model at once, but its process
     keeps the memory for a few more polls."""
 
     def __init__(self, model, log, loaded, size_mb=2000, release_after=4):
