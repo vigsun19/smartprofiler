@@ -149,7 +149,8 @@ def compare_models(
        reported as ``cold_load_s``. Its timings are not part of the speed and
        latency figures, which describe the model once it is loaded.
     3. Each prompt is sent ``runs`` times.
-    4. With ``unload_between``, the model is unloaded again.
+    4. With ``unload_between``, the model is unloaded again. After the last
+       model, the run waits for that unload to finish before returning.
 
     Engines confirm an unload before the memory is actually freed, so after
     unloading, the run waits (up to ``unload_timeout_s``) until the engine
@@ -219,6 +220,10 @@ def compare_models(
                 except Exception:  # best effort: the model may never have loaded
                     pass
         result.row = _row(result, warmup)
+    if unload_between and backend is not None:
+        # Hand the machine back with the memory really freed, so whatever runs
+        # next (estimate_fit, another comparison) doesn't count the last model.
+        _wait_until_unloaded(backend, unload_timeout_s)
     return Comparison(results)
 
 

@@ -333,6 +333,13 @@ class TestWaitForUnload(unittest.TestCase):
         self.assertEqual(polls[-1], ("poll", []))
         self.assertGreater(len(polls), 2)  # it really waited
 
+    def test_returns_only_after_last_model_is_unloaded(self):
+        log, loaded = [], set()
+        compare_models(["small"], ["a"], progress=None, settle_s=0,
+                       backend_factory=lambda m: SlowUnloadBackend(m, log, loaded))
+        self.assertEqual(loaded, set())          # the engine reports it gone
+        self.assertEqual(log[-1], ("poll", []))  # and that was the last thing checked
+
     def test_gives_up_after_timeout_and_says_so(self):
         class Stuck(FakeBackend):
             def unload(self, model=None):
