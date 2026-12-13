@@ -18,7 +18,7 @@
 - **Block and Line Profiling**: Profile specific code blocks or individual lines using context managers.
 - **Visualization**: Generate a single PNG file with subplots for each metric, showing normalized values and raw data for easy comparison.
 - **Customizable Metrics**: Configure which metrics to profile (e.g., write_bytes for disk, bytes_sent for network).
-- **Local LLM Inference Profiling**: Measure latency, time to first token and tokens/sec for models running locally (Ollama), without prompts or outputs leaving your machine.
+- **Local LLM Inference Profiling**: Measure latency, time to first token, tokens/sec and memory for models running locally (Ollama), and compare models side by side, without prompts or outputs leaving your machine.
 - **Logging Support**: Detailed logs of profiling stats with customizable log levels (e.g., INFO, DEBUG) or the ability to disable logging entirely.
 
 ## Installation
@@ -282,6 +282,11 @@ For each call it records:
 | `tokens_per_sec` | Decode throughput (completion tokens / generation time) |
 | `prompt_tokens_per_sec` | Prompt processing throughput |
 | `load_time_s` | Time spent loading the model, which shows cold starts |
+| `model_size_mb`, `model_vram_mb` | The model's memory, and how much of it is in GPU memory, as reported by Ollama |
+| `peak_rss_mb`, `rss_mb` | Peak and final resident memory of the Ollama processes during the call |
+| `min_available_mb` | Lowest free system memory during the call: the headroom left for everything else |
+
+Memory is sampled in a background thread (every 50 ms by default) and adds no measurable time to the calls. Turn it off with `LLMProfiler(..., track_memory=False)`.
 
 ```python
 from smartprofiler.llm import LLMProfiler, OllamaBackend
@@ -307,6 +312,30 @@ print(profiler.summary())
 `profile_function` and `profile_line` work as they do for the other profilers, and the stats work with `plot_profiling_stats`, e.g. `metrics={'LLMProfiler': 'tokens_per_sec'}`.
 
 **Privacy.** Only numbers are recorded: prompts and outputs are never stored in the stats or written to logs. `OllamaBackend` refuses any host other than this machine unless you pass `allow_remote=True`, and ignores proxy environment variables so requests to localhost cannot be routed elsewhere.
+
+#### Comparing models
+
+`compare_models` runs the same prompts on several models and puts speed, latency and memory side by side, to help you choose which model to run on your machine:
+
+```python
+from smartprofiler.llm import compare_models
+
+result = compare_models(
+    ["llama3.2:1b", "llama3.2:3b", "qwen3:4b"],
+    prompts=["Explain recursion in two sentences.", "Summarize the plot of Hamlet."],
+    runs=3,
+    options={"temperature": 0},
+)
+print(result.table())
+result.plot(output_dir="output")   # bar chart per metric
+result.to_csv("comparison.csv")    # or result.to_json(...)
+```
+
+```
+| Model       | Tokens/s | TTFT p50 (s) | Latency p50 (s) | Load (s) | Model mem (MB) | GPU mem (MB) | Peak RSS (MB) | ...
+```
+
+Each model starts cold: models already loaded are unloaded first, a warm-up call measures the load time, and the speed and latency figures come from the calls after it. Unloading also affects models other apps are using, which reload on their next request. Pass `unload_between=False` to leave loaded models alone. A model that fails (for example, one that isn't installed) gets its error in the table, and the run carries on.
 
 See [`examples/examples_llm_inference.py`](examples/examples_llm_inference.py) for a full example.
 

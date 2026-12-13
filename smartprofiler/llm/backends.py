@@ -79,6 +79,24 @@ class LLMBackend(ABC):
     def chat(self, messages: List[Dict[str, Any]], options: Optional[Dict[str, Any]] = None) -> Iterator[Chunk]:
         """Stream a reply to a list of chat messages."""
 
+    # Optional hooks. The defaults mean "not supported", and callers treat
+    # them that way, so a backend only overrides what its engine can report.
+
+    def memory_processes(self) -> list:
+        """Return the ``psutil.Process`` objects whose memory belongs to the engine."""
+        return []
+
+    def model_memory(self) -> Optional[Dict[str, float]]:
+        """Return the engine's own report of this model's memory, in MB, if loaded."""
+        return None
+
+    def loaded_models(self) -> List[str]:
+        """Return the names of models the engine currently has loaded."""
+        return []
+
+    def unload(self, model: Optional[str] = None) -> None:
+        """Ask the engine to unload ``model`` (default: this backend's model)."""
+
 
 _NS = 1e-9
 
@@ -125,6 +143,43 @@ class OllamaBackend(LLMBackend):
             # Ignore HTTP(S)_PROXY and similar settings so a request meant for
             # localhost can never be routed through a proxy on another machine.
             self._session.trust_env = False
+
+    def memory_processes(self) -> list:
+        from .memory import find_processes_by_name
+        return find_processes_by_name("ollama")
+
+    def model_memory(self) -> Optional[Dict[str, float]]:
+        for entry in self._ps():
+            if _same_model(entry.get("name") or entry.get("model") or "", self.model):
+                mb = 1024 * 1024
+                result = {}
+                if entry.get("size") is not None:
+                    result["model_size_mb"] = entry["size"] / mb
+                if entry.get("size_vram") is not None:
+                    result["model_vram_mb"] = entry["size_vram"] / mb
+                return result
+        return None
+
+    def loaded_models(self) -> List[str]:
+        return [e.get("name") or e.get("model") for e in self._ps() if e.get("name") or e.get("model")]
+
+    def unload(self, model: Optional[str] = None) -> None:
+        response = self._session.post(
+            self.host + "/api/generate",
+            json={"model": model or self.model, "keep_alive": 0, "stream": False},
+            timeout=self.timeout,
+        )
+        if response.status_code >= 400:
+            raise LLMBackendError(f"Ollama could not unload {model or self.model!r}: {_error_text(response)}")
+
+    def _ps(self) -> List[Dict[str, Any]]:
+        try:
+            response = self._session.get(self.host + "/api/ps", timeout=self.timeout)
+            if response.status_code >= 400:
+                return []
+            return response.json().get("models") or []
+        except (OSError, ValueError):  # requests' errors are OSErrors too
+            return []
 
     def generate(self, prompt: str, options: Optional[Dict[str, Any]] = None) -> Iterator[Chunk]:
         payload = {"model": self.model, "prompt": prompt}
@@ -177,6 +232,13 @@ class OllamaBackend(LLMBackend):
                     return
                 yield Chunk(text=text, is_token=is_token)
         raise LLMBackendError("Ollama closed the stream before the response was complete.")
+
+
+def _same_model(name: str, model: str) -> bool:
+    """Ollama adds ":latest" to names given without a tag."""
+    def norm(n):
+        return n if ":" in n else n + ":latest"
+    return norm(name) == norm(model)
 
 
 def _error_text(response) -> str:

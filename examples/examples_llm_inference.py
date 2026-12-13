@@ -6,14 +6,14 @@ Requires a running Ollama server (https://ollama.com) with a model pulled:
     ollama pull llama3.2
     python examples/examples_llm_inference.py
 
-Only timings and token counts are recorded. Prompts and outputs stay on
+Only timings, token counts and memory figures are recorded. Prompts and outputs stay on
 this machine and are never stored by the profiler.
 """
 
 import json
 
 from smartprofiler import plot_profiling_stats
-from smartprofiler.llm import LLMBackendError, LLMProfiler, OllamaBackend
+from smartprofiler.llm import LLMBackendError, LLMProfiler, OllamaBackend, compare_models
 
 MODEL = "llama3.2"
 
@@ -56,6 +56,17 @@ def main():
         output_dir="output",
         output_file="llm_tokens_per_sec.png",
     )
+
+    # 5. Compare models side by side: speed, latency and memory.
+    #    Pull the models first, e.g. `ollama pull llama3.2:1b`.
+    result = compare_models(
+        [MODEL, "llama3.2:1b"],
+        prompts=["Explain recursion in two sentences.", "Name three uses of a hash map."],
+        runs=2,
+        options={"temperature": 0},
+    )
+    print(result.table())
+    print("Chart saved to", result.plot(output_dir="output"))
 
 
 if __name__ == "__main__":
