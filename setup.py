@@ -23,7 +23,7 @@ setup(
         # llama.cpp and MLX will add their packages here.
         'llm': [],
     },
-    description='A comprehensive Python library for profiling CPU, disk, memory, network I/O, function calls and local LLM inference, with integrated visualization.',
+    description='Profile local LLMs: speed, latency and memory of Ollama models on your machine, and whether each one fits. Also profiles Python CPU, memory, disk and network I/O.',
     long_description=long_description,
     long_description_content_type='text/markdown',
     author='Vignesh Sundaram',

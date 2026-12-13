@@ -1,49 +1,57 @@
 # SmartProfiler
 
-**SmartProfiler** is a comprehensive Python library designed to help you profile and optimize your code by tracking **execution time, disk I/O, memory usage, network I/O, and function call counts**, and to profile **local LLM inference** (latency, tokens/sec and memory for models running on your own machine). It provides an all-in-one solution for performance analysis, complete with integrated visualization to make sense of your profiling data. Whether you're debugging bottlenecks, optimizing resource usage, or monitoring function calls, SmartProfiler offers a simple and efficient toolset for your needs.
+**Which local LLM should you run on your machine, and will it fit?** SmartProfiler measures the models you run locally with [Ollama](https://ollama.com): speed (tokens/sec), latency, time to first token and memory. It tells you, for each model, how much memory it leaves free on *your* machine and whether that's safe. Everything stays on your machine: prompts and outputs are never stored or sent anywhere.
+
+It's also a general Python profiler for CPU time, memory, disk and network I/O: see [General Python profiling](#general-python-profiling).
 
 **[GitHub Repository](https://github.com/vigsun19/smartprofiler)**
 
-## Why SmartProfiler?
+## Quick start
 
-- **Multi-Faceted Profiling**: Profile execution time, disk I/O, memory usage, network I/O, and function calls in a single library, reducing the need for multiple tools.
-- **Integrated Visualization**: Generate normalized bar charts with a single command to visualize performance metrics across different sections of your code.
-- **Flexible Profiling**: Use decorators or context managers to profile at the function, block, or line level with minimal setup.
-- **Lightweight**: Designed to introduce minimal performance overhead while providing accurate profiling data.
-- **Detailed Logging**: Integration with Python's logging framework for real-time insights into your code's performance.
-- **Private LLM Profiling**: Measure and compare local models without prompts or outputs leaving your machine, and find out which models your machine can comfortably run.
-
-## Features
-
-- **Function-Level Profiling**: Profile functions for execution time, disk writes, memory usage, network activity, and call counts using decorators.
-- **Block and Line Profiling**: Profile specific code blocks or individual lines using context managers.
-- **Visualization**: Generate a single PNG file with subplots for each metric, showing normalized values and raw data for easy comparison.
-- **Customizable Metrics**: Configure which metrics to profile (e.g., write_bytes for disk, bytes_sent for network).
-- **Local LLM Inference Profiling**: Measure latency, time to first token, tokens/sec and memory for models running locally (Ollama), and compare models side by side, without prompts or outputs leaving your machine.
-- **Logging Support**: Detailed logs of profiling stats with customizable log levels (e.g., INFO, DEBUG) or the ability to disable logging entirely.
-
-## Installation
-Install **SmartProfiler** via pip:
 ```bash
-pip install smartprofiler
+pip install "smartprofiler[llm]"
+smartprofiler fit                              # which installed models fit? (instant, runs nothing)
+smartprofiler compare llama3.2 llama3.2:1b     # run them and measure speed and memory
 ```
 
-To profile local LLM inference, install the `llm` extra:
+Real output from `smartprofiler fit` on an 8 GB MacBook Air with a few apps open:
+
+```
+Will it fit? This machine has 8.00 GB of memory (estimated from download sizes).
+
+| Model           | Verdict  | Model memory (est.) | Free before | Free after load (est.) | Why                                                              |
+|-----------------|----------|---------------------|-------------|------------------------|------------------------------------------------------------------|
+| llama3.2:1b     | ❌ risky | 1.48 GB             | 2.37 GB     | 915 MB                 | Would leave only about 915 MB free. ... close some apps to ...   |
+| qwen3:1.7b      | ❌ risky | 1.52 GB             | 2.37 GB     | 871 MB                 | Would leave only about 871 MB free. ... close some apps to ...   |
+| llama3.2:latest | ❌ risky | 2.26 GB             | 2.37 GB     | 116 MB                 | Would leave only about 116 MB free. ... close some apps to ...   |
+
+No model fits comfortably with what's open right now. Close some apps, or try a smaller model.
+```
+
+## Why SmartProfiler?
+
+- **Will it fit?** Not just "does it run", but how much memory each model leaves for everything else on your machine, with a verdict (safe, tight, risky, won't fit) and a recommendation.
+- **Measured on your machine**: speed, latency and memory come from real runs, with your apps open, not from a spec sheet. Instant estimates are there too, before you run anything.
+- **Private by design**: only numbers are recorded. Prompts and outputs never leave your machine, and the Ollama backend refuses remote hosts unless you allow them.
+- **Command line or Python**: `smartprofiler fit` and `smartprofiler compare` need no code; `LLMProfiler` and `compare_models` profile the calls inside your own app (RAG pipelines, agents, batch jobs).
+- **Fair comparisons**: each model starts cold, smallest first, so one model's memory use doesn't skew the next.
+- **Charts and exports**: bar charts, CSV and JSON for reports and articles.
+
+## Installation
+
 ```bash
 pip install "smartprofiler[llm]"
 ```
 
-This also installs the `smartprofiler` command. To find out which of your local models your machine can comfortably run:
-```bash
-smartprofiler fit
-```
+This installs the Python library and the `smartprofiler` command. If you only want the command, [pipx](https://pipx.pypa.io) installs it in its own environment:
 
-If you only want the command, [pipx](https://pipx.pypa.io) installs it in its own environment:
 ```bash
 pipx install "smartprofiler[llm]"
 ```
 
-### Requirements:
+For the general profilers alone, `pip install smartprofiler` is enough.
+
+### Requirements
 
 - Python 3.8 or higher
 - Dependencies: matplotlib, numpy, requests, psutil
@@ -54,19 +62,182 @@ pipx install "smartprofiler[llm]"
 - **Will it fit?** For each model, how much memory it leaves free on this machine, and whether that's safe. See [Will it fit?](#will-it-fit).
 - **Command line**: `smartprofiler fit` and `smartprofiler compare`, no code needed. See [From the command line](#from-the-command-line).
 - **Model comparison** runs models smallest first, so a big model's swapping can't skew the smaller ones' results.
+- **Clearer advice**: a model that needs more than is free right now, but less than the machine has, is "risky" rather than "won't fit", and the report says whether closing apps or a smaller model is the fix.
 
 ## What's New in 1.3.0
 
-- **Local LLM inference profiling** (`smartprofiler.llm`): latency, time to first token, tokens/sec and memory per call for Ollama models, with a privacy-first design. See [section 4](#4-local-llm-inference-profiling).
+- **Local LLM inference profiling** (`smartprofiler.llm`): latency, time to first token, tokens/sec and memory per call for Ollama models, with a privacy-first design. See [Local LLM profiling](#local-llm-profiling).
 - **Model comparison**: `compare_models` benchmarks several models side by side.
 - **Fixed**: `import smartprofiler` failed with psutil 7.
 - **Fixed**: `DiskProfiler` crashed on systems that expose no disk I/O counters.
 - **Fixed**: the package no longer installs a top-level `tests` module or leftover files from older versions.
 
-## Usage Examples
+## Local LLM profiling
+
+`smartprofiler.llm` profiles models running on your own machine. It currently supports [Ollama](https://ollama.com); llama.cpp and MLX backends are planned. Start Ollama and pull a model before running these examples.
+
+### From the command line
+
+Two commands cover the common questions, with no code to write:
+
+```bash
+smartprofiler fit                              # will my installed models fit? (instant, runs nothing)
+smartprofiler fit llama3.2 llama3.1:8b         # just these models
+smartprofiler compare llama3.2 llama3.2:1b     # run them and measure speed and memory
+```
+
+`fit` estimates from each model's download size and the memory free right now. `compare` runs each model cold on two short built-in prompts (or your own, with `--prompt`), prints the comparison table, then a fit report based on what it measured. Other options:
+
+| Option | Meaning |
+|---|---|
+| `--json` | Print JSON instead of tables, for scripts |
+| `--safe-gb`, `--tight-gb`, `--swap-mb` | Change the [verdict](#will-it-fit) levels (defaults: 2 GB, 1 GB, 256 MB) |
+| `--host` | Ollama's address (default `http://localhost:11434`); other machines need `--allow-remote` |
+| `--runs N` | (`compare`) Times to run each prompt (default 2) |
+| `--order as_given` | (`compare`) Run models in the order given instead of smallest first |
+| `--no-unload` | (`compare`) Don't unload models first: faster, but load times and memory are less accurate |
+| `--csv PATH`, `--plot DIR` | (`compare`) Also save a CSV or a chart |
+
+`python -m smartprofiler` works too, and `smartprofiler --help` lists everything. If Ollama isn't running, the command says so and exits with code 3.
+
+### From Python
+
+For each call it records:
+
+| Metric | Meaning |
+|---|---|
+| `wall_time_s` | Total time for the call, measured by the client |
+| `ttft_s` | Time to first token (thinking output from reasoning models counts too) |
+| `prompt_tokens`, `completion_tokens` | Token counts reported by the engine |
+| `tokens_per_sec` | Decode throughput (completion tokens / generation time) |
+| `prompt_tokens_per_sec` | Prompt processing throughput |
+| `load_time_s` | Time spent loading the model, which shows cold starts |
+| `model_size_mb`, `model_vram_mb` | The model's memory, and how much of it is in GPU memory, as reported by Ollama |
+| `peak_rss_mb`, `rss_mb` | Peak and final resident memory of the Ollama processes during the call |
+| `min_available_mb` | Lowest free system memory during the call: the headroom left for everything else |
+| `swap_growth_mb` | How much the system's swap use grew during the call, a sign memory ran short |
+
+Memory is sampled in a background thread (every 50 ms by default) and adds no measurable time to the calls. Turn it off with `LLMProfiler(..., track_memory=False)`.
+
+```python
+from smartprofiler.llm import LLMProfiler, OllamaBackend
+
+profiler = LLMProfiler(OllamaBackend(model="llama3.2"))
+
+# One call
+answer = profiler.generate("What is 2 + 2?")
+
+# Group calls under a label
+with profiler.profile_block("rag: answer"):
+    reply = profiler.chat([{"role": "user", "content": "Summarize this document..."}])
+
+# Stream output while time to first token is measured
+for text in profiler.stream_generate("Write a haiku about profilers."):
+    print(text, end="", flush=True)
+
+print(profiler.summary())
+# {'calls': 3, 'completed': 3, 'wall_time_s': {'p50': ..., 'p95': ..., 'p99': ...},
+#  'ttft_s': {...}, 'tokens_per_sec_mean': ..., 'completion_tokens_total': ..., ...}
+```
+
+`profile_function` and `profile_line` work as they do for the other profilers, and the stats work with `plot_profiling_stats`, e.g. `metrics={'LLMProfiler': 'tokens_per_sec'}`.
+
+**Privacy.** Only numbers are recorded: prompts and outputs are never stored in the stats or written to logs. `OllamaBackend` refuses any host other than this machine unless you pass `allow_remote=True`, and ignores proxy environment variables so requests to localhost cannot be routed elsewhere.
+
+### Comparing models
+
+`compare_models` runs the same prompts on several models and puts speed, latency and memory side by side, to help you choose which model to run on your machine:
+
+```python
+from smartprofiler.llm import compare_models
+
+result = compare_models(
+    ["llama3.2", "llama3.2:1b"],
+    prompts=["Explain recursion in two sentences.", "Name three uses of a hash map."],
+    runs=2,
+    options={"temperature": 0},
+)
+print(result.table())
+result.plot(output_dir="output")   # bar chart per metric
+result.to_csv("comparison.csv")    # or result.to_json(...)
+```
+
+Example output on an 8 GB Apple Silicon laptop:
+
+```
+| Model       | Tokens/s | TTFT p50 (s) | TTFT p95 (s) | Latency p50 (s) | Latency p95 (s) | Load (s) | Model mem (MB) | GPU mem (MB) | Peak RSS (MB) | Free before (MB) | Min free (MB) | Swap + (MB) | Calls |
+|-------------|----------|--------------|--------------|-----------------|-----------------|----------|----------------|--------------|---------------|------------------|---------------|-------------|-------|
+| llama3.2    | 39.5     | 0.045        | 0.093        | 1.89            | 5.05            | 2.59     | 2442           | 2442         | 2462          | 2425             | 716           | 46          | 4     |
+| llama3.2:1b | 65.2     | 0.024        | 0.040        | 1.24            | 2.77            | 1.85     | 1448           | 1448         | 1544          | 3714             | 1434          | 0           | 4     |
+```
+
+The 1B model generates about 65% faster and needs about 1 GB less memory. "Free before" is the memory free once other models were unloaded, "Min free" the lowest it fell while the model ran, and "Swap +" how much the system moved to disk meanwhile.
+
+Each model starts cold: models already loaded are unloaded first, a warm-up call measures the load time, and the speed and latency figures come from the calls after it. Unloading also affects models other apps are using, which reload on their next request. Pass `unload_between=False` to leave loaded models alone. A model that fails (for example, one that isn't installed) gets its error in the table, and the run carries on.
+
+Models run smallest first, so a big model that pushes other apps' memory to swap can't make the smaller ones after it look better than they are. The table keeps the order you gave. Pass `order="as_given"` to run them in your order instead.
+
+### Will it fit?
+
+A model that runs isn't always a model you should run: if it leaves your machine short of memory, everything else slows down. SmartProfiler tells you, for each model, how much memory it leaves free on *this* machine, and whether that's safe.
+
+From the command line, `smartprofiler fit` gives an instant estimate and `smartprofiler compare` measures (see [From the command line](#from-the-command-line)). From Python, ask for a fit report after a comparison:
+
+```python
+print(result.fit_report())
+```
+
+Illustrative output (the two llama3.2 rows are from the real run above; the llama3.1:8b row shows what a model the engine refuses looks like):
+
+```
+Will it fit? This machine has 8.00 GB of memory (measured while each model ran).
+
+| Model       | Verdict      | Model memory | Free before | Lowest free | Swap   | Tokens/s | Why                                                                                     |
+|-------------|--------------|--------------|-------------|-------------|--------|----------|-----------------------------------------------------------------------------------------|
+| llama3.2    | ❌ risky     | 2.39 GB      | 2.37 GB     | 716 MB      | +46 MB | 39.5     | Free memory fell to 716 MB. Your machine may slow down or swap; close some apps to ...  |
+| llama3.2:1b | ⚠️ tight     | 1.41 GB      | 3.63 GB     | 1.40 GB     | -      | 65.2     | Runs, but leaves only 1.40 GB free. Close other apps for the best performance.          |
+| llama3.1:8b | ⛔ won't fit | -            | -           | -           | -      | -        | The engine could not load it: model requires more system memory ...                    |
+
+Recommended: llama3.2:1b (it fits, but closing other apps helps).
+```
+
+If a model makes the system move a lot of other apps' memory to disk (swap), the report adds a note: free memory measured for the models after it may look better than usual until that memory comes back.
+
+To check before running anything, `estimate_fit()` looks at every installed model and estimates its memory from its download size (loaded models take about 1.2x their download size at the default context length):
+
+```python
+from smartprofiler.llm import estimate_fit
+
+print(estimate_fit())                    # every installed model
+print(estimate_fit(["llama3.1:8b"]))     # or just the ones you name
+```
+
+Verdicts are based on the lowest free memory while the model ran (or the estimate):
+
+| Verdict | Meaning |
+|---|---|
+| ✅ safe | At least 2 GB stays free |
+| ⚠️ tight | 1–2 GB stays free, or the system started swapping a little |
+| ❌ risky | Under 1 GB free, or the system swapped 256 MB or more to disk (or, for estimates, it needs more than is free right now, so loading it would push other apps to swap) |
+| ⛔ won't fit | Needs more memory than this machine has, or the engine refused to load it |
+
+Free memory depends on what else is open, so results reflect your machine as it is when you measure. When a model is risky only because other apps are using the memory (it would fit on this machine with them closed), the advice says to close some apps rather than to pick a smaller model. Adjust the levels with `FitThresholds`, e.g. `result.fit_report(FitThresholds(safe_mb=4096, tight_mb=2048))`. Each `FitResult` (in `report.results`) has the numbers, `report.safe_models()` lists the models that fit comfortably, `report.best()` is the largest of them (bigger models are usually more capable) and `report.fastest()` the fastest.
+
+See [`examples/examples_llm_inference.py`](examples/examples_llm_inference.py) for a full example.
+
+## General Python profiling
+
+Beyond LLMs, SmartProfiler profiles ordinary Python code: execution time, memory, disk and network I/O, and function call counts, as decorators or context managers.
+
+- **Function-Level Profiling**: Profile functions for execution time, disk writes, memory usage, network activity, and call counts using decorators.
+- **Block and Line Profiling**: Profile specific code blocks or individual lines using context managers.
+- **Visualization**: Generate a single PNG file with subplots for each metric, showing normalized values and raw data for easy comparison.
+- **Customizable Metrics**: Configure which metrics to profile (e.g., write_bytes for disk, bytes_sent for network).
+- **Logging Support**: Detailed logs of profiling stats with customizable log levels (e.g., INFO, DEBUG) or the ability to disable logging entirely.
+
 SmartProfiler provides a unified interface through profiler classes (CPUProfiler, DiskProfiler, LLMProfiler, etc.) that can be used as decorators or context managers. Below are examples demonstrating how to use the library for profiling and visualization.
 
-### 1. General Usage Examples
+### Usage Examples
 
 The following examples show how to use SmartProfiler to profile different aspects of your code, such as CPU usage, disk I/O, function calls, memory usage, and network I/O. These examples focus on logging the profiling results.
 
@@ -213,7 +384,7 @@ print("Network stats:", stats)
 ```
 See `examples/examples_general_usage.py` for more usage examples, including profiling function calls, memory usage, and multithreaded scenarios.
 
-### 2. Visualization Examples
+### Visualization Examples
 
 SmartProfiler can generate visualizations of profiling data using the plot_profiling_stats function. The following example demonstrates how to profile various tasks and visualize the results.
 
@@ -270,7 +441,7 @@ plot_profiling_stats(
 
 See `examples/examples_visualization.py` for the complete visualization examples, which include additional scenarios like network I/O and function call profiling.
 
-### 3. Multithreaded Profiling
+### Multithreaded Profiling
 
 SmartProfiler supports profiling in multithreaded environments. Here's an example:
 ```bash
@@ -294,163 +465,6 @@ for t in threads:
 cpu_profiler.summarize_stats()
     
 ```
-
-### 4. Local LLM Inference Profiling
-
-`smartprofiler.llm` profiles models running on your own machine. It currently supports [Ollama](https://ollama.com); llama.cpp and MLX backends are planned. Start Ollama and pull a model before running these examples.
-
-```bash
-pip install "smartprofiler[llm]"
-```
-
-#### From the command line
-
-Two commands cover the common questions, with no code to write:
-
-```bash
-smartprofiler fit                              # will my installed models fit? (instant, runs nothing)
-smartprofiler fit llama3.2 llama3.1:8b         # just these models
-smartprofiler compare llama3.2 llama3.2:1b     # run them and measure speed and memory
-```
-
-`fit` estimates from each model's download size and the memory free right now. `compare` runs each model cold on two short built-in prompts (or your own, with `--prompt`), prints the comparison table, then a fit report based on what it measured. Other options:
-
-| Option | Meaning |
-|---|---|
-| `--json` | Print JSON instead of tables, for scripts |
-| `--safe-gb`, `--tight-gb`, `--swap-mb` | Change the [verdict](#will-it-fit) levels (defaults: 2 GB, 1 GB, 256 MB) |
-| `--host` | Ollama's address (default `http://localhost:11434`); other machines need `--allow-remote` |
-| `--runs N` | (`compare`) Times to run each prompt (default 2) |
-| `--order as_given` | (`compare`) Run models in the order given instead of smallest first |
-| `--no-unload` | (`compare`) Don't unload models first: faster, but load times and memory are less accurate |
-| `--csv PATH`, `--plot DIR` | (`compare`) Also save a CSV or a chart |
-
-`python -m smartprofiler` works too, and `smartprofiler --help` lists everything. If Ollama isn't running, the command says so and exits with code 3.
-
-#### From Python
-
-For each call it records:
-
-| Metric | Meaning |
-|---|---|
-| `wall_time_s` | Total time for the call, measured by the client |
-| `ttft_s` | Time to first token (thinking output from reasoning models counts too) |
-| `prompt_tokens`, `completion_tokens` | Token counts reported by the engine |
-| `tokens_per_sec` | Decode throughput (completion tokens / generation time) |
-| `prompt_tokens_per_sec` | Prompt processing throughput |
-| `load_time_s` | Time spent loading the model, which shows cold starts |
-| `model_size_mb`, `model_vram_mb` | The model's memory, and how much of it is in GPU memory, as reported by Ollama |
-| `peak_rss_mb`, `rss_mb` | Peak and final resident memory of the Ollama processes during the call |
-| `min_available_mb` | Lowest free system memory during the call: the headroom left for everything else |
-| `swap_growth_mb` | How much the system's swap use grew during the call, a sign memory ran short |
-
-Memory is sampled in a background thread (every 50 ms by default) and adds no measurable time to the calls. Turn it off with `LLMProfiler(..., track_memory=False)`.
-
-```python
-from smartprofiler.llm import LLMProfiler, OllamaBackend
-
-profiler = LLMProfiler(OllamaBackend(model="llama3.2"))
-
-# One call
-answer = profiler.generate("What is 2 + 2?")
-
-# Group calls under a label
-with profiler.profile_block("rag: answer"):
-    reply = profiler.chat([{"role": "user", "content": "Summarize this document..."}])
-
-# Stream output while time to first token is measured
-for text in profiler.stream_generate("Write a haiku about profilers."):
-    print(text, end="", flush=True)
-
-print(profiler.summary())
-# {'calls': 3, 'completed': 3, 'wall_time_s': {'p50': ..., 'p95': ..., 'p99': ...},
-#  'ttft_s': {...}, 'tokens_per_sec_mean': ..., 'completion_tokens_total': ..., ...}
-```
-
-`profile_function` and `profile_line` work as they do for the other profilers, and the stats work with `plot_profiling_stats`, e.g. `metrics={'LLMProfiler': 'tokens_per_sec'}`.
-
-**Privacy.** Only numbers are recorded: prompts and outputs are never stored in the stats or written to logs. `OllamaBackend` refuses any host other than this machine unless you pass `allow_remote=True`, and ignores proxy environment variables so requests to localhost cannot be routed elsewhere.
-
-#### Comparing models
-
-`compare_models` runs the same prompts on several models and puts speed, latency and memory side by side, to help you choose which model to run on your machine:
-
-```python
-from smartprofiler.llm import compare_models
-
-result = compare_models(
-    ["llama3.2", "llama3.2:1b"],
-    prompts=["Explain recursion in two sentences.", "Name three uses of a hash map."],
-    runs=2,
-    options={"temperature": 0},
-)
-print(result.table())
-result.plot(output_dir="output")   # bar chart per metric
-result.to_csv("comparison.csv")    # or result.to_json(...)
-```
-
-Example output on an Apple Silicon laptop:
-
-```
-| Model       | Tokens/s | TTFT p50 (s) | TTFT p95 (s) | Latency p50 (s) | Latency p95 (s) | Load (s) | Model mem (MB) | GPU mem (MB) | Peak RSS (MB) | Min free (MB) | Calls |
-|-------------|----------|--------------|--------------|-----------------|-----------------|----------|----------------|--------------|---------------|---------------|-------|
-| llama3.2    | 38.4     | 0.040        | 0.088        | 1.92            | 5.23            | 2.89     | 2442           | 2442         | 2493          | 932           | 4     |
-| llama3.2:1b | 62.7     | 0.024        | 0.182        | 1.28            | 3.01            | 2.37     | 1448           | 1448         | 1490          | 1459          | 4     |
-```
-
-The 1B model generates about 60% faster and needs about 1 GB less memory. "Min free" shows how much memory the rest of the system had left while each model ran.
-
-Each model starts cold: models already loaded are unloaded first, a warm-up call measures the load time, and the speed and latency figures come from the calls after it. Unloading also affects models other apps are using, which reload on their next request. Pass `unload_between=False` to leave loaded models alone. A model that fails (for example, one that isn't installed) gets its error in the table, and the run carries on.
-
-Models run smallest first, so a big model that pushes other apps' memory to swap can't make the smaller ones after it look better than they are. The table keeps the order you gave. Pass `order="as_given"` to run them in your order instead.
-
-#### Will it fit?
-
-A model that runs isn't always a model you should run: if it leaves your machine short of memory, everything else slows down. SmartProfiler tells you, for each model, how much memory it leaves free on *this* machine, and whether that's safe.
-
-After a comparison, ask for a fit report:
-
-```python
-print(result.fit_report())
-```
-
-Illustrative output (the two llama3.2 rows use figures from a real run on an Apple Silicon laptop):
-
-```
-Will it fit? This machine has 8.00 GB of memory (measured while each model ran).
-
-| Model       | Verdict      | Model memory | Lowest free | Tokens/s | Why                                                                         |
-|-------------|--------------|--------------|-------------|----------|-----------------------------------------------------------------------------|
-| llama3.2    | ❌ risky     | 2.38 GB      | 932 MB      | 38.4     | Free memory fell to 932 MB. Your machine may slow down or swap; prefer ...  |
-| llama3.2:1b | ⚠️ tight     | 1.41 GB      | 1.42 GB     | 62.7     | Runs, but leaves only 1.42 GB free. Close other apps for the best ...       |
-| llama3.1:8b | ⛔ won't fit | -            | -           | -        | The engine could not load it: model requires more system memory ...        |
-
-Recommended: llama3.2:1b (it fits, but closing other apps helps).
-```
-
-If a model makes the system move a lot of other apps' memory to disk (swap), the report adds a note: free memory measured for the models after it may look better than usual until that memory comes back.
-
-To check before running anything, `estimate_fit()` looks at every installed model and estimates its memory from its download size (loaded models take about 1.2x their download size at the default context length):
-
-```python
-from smartprofiler.llm import estimate_fit
-
-print(estimate_fit())                    # every installed model
-print(estimate_fit(["llama3.1:8b"]))     # or just the ones you name
-```
-
-Verdicts are based on the lowest free memory while the model ran (or the estimate):
-
-| Verdict | Meaning |
-|---|---|
-| ✅ safe | At least 2 GB stays free |
-| ⚠️ tight | 1–2 GB stays free, or the system started swapping a little |
-| ❌ risky | Under 1 GB free, or the system swapped 256 MB or more to disk (or, for estimates, it needs more than is free right now, so loading it would push other apps to swap) |
-| ⛔ won't fit | Needs more memory than this machine has, or the engine refused to load it |
-
-Free memory depends on what else is open, so results reflect your machine as it is when you measure. When a model is risky only because other apps are using the memory (it would fit on this machine with them closed), the advice says to close some apps rather than to pick a smaller model. Adjust the levels with `FitThresholds`, e.g. `result.fit_report(FitThresholds(safe_mb=4096, tight_mb=2048))`. Each `FitResult` (in `report.results`) has the numbers, `report.safe_models()` lists the models that fit comfortably, `report.best()` is the largest of them (bigger models are usually more capable) and `report.fastest()` the fastest.
-
-See [`examples/examples_llm_inference.py`](examples/examples_llm_inference.py) for a full example.
 
 ## Contributing to SmartProfiler
 
@@ -489,4 +503,3 @@ See the [CONTRIBUTORS.md](./CONTRIBUTORS.md) file for a list of contributors and
 
 ### License
 SmartProfiler is licensed under the MIT License. See the LICENSE file for details.
-
